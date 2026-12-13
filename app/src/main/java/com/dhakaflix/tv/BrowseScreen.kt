@@ -36,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -59,10 +62,10 @@ fun CinemaActionButton(
     isSelected: Boolean = false,
     isPrimary: Boolean = false,
     modifier: Modifier = Modifier,
+    onFocused: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(isFocused) { if (isFocused) isAtLeftmostContent = true }
     val bgColor = when {
         isFocused -> Color.White
         isPrimary -> Color(0xFFE50914)
@@ -91,7 +94,10 @@ fun CinemaActionButton(
                 },
                 shape = RoundedCornerShape(10.dp)
             )
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { state ->
+                isFocused = state.isFocused
+                if (state.isFocused) onFocused?.invoke()
+            }
             .onKeyEvent { event ->
                 if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
                     (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
@@ -132,11 +138,11 @@ fun BrowseScreen(
 ) {
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val sidebarTopFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    val contentColumnFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    var isAtLeftmostContent by remember { mutableStateOf(true) }
+    val sidebarTopFocus = remember { FocusRequester() }
+    val contentStartFocus = remember { FocusRequester() }
 
     var sidebarOpen by remember { mutableStateOf(false) }
+    var activeColumnIndex by remember { mutableIntStateOf(1) } // Column 0 = Sidebar, Column 1+ = Main content
     var activeTabId by remember { mutableStateOf("home") }
     var urlStack by remember { mutableStateOf(listOf(repo.categories.first().url)) }
 
@@ -226,6 +232,7 @@ fun BrowseScreen(
 
     fun loadCategoryTab(tab: CategoryTab, pushStack: Boolean = false) {
         sidebarOpen = false
+        activeColumnIndex = 1
         if (tab.id == "home") {
             loadCuratedHome()
             return
@@ -265,7 +272,10 @@ fun BrowseScreen(
 
     fun stepBack() {
         when {
-            sidebarOpen -> sidebarOpen = false
+            sidebarOpen -> {
+                sidebarOpen = false
+                activeColumnIndex = 1
+            }
             viewMode == "collection_detail" -> {
                 selectedCollection = null
                 viewMode = "home_curated"
@@ -295,6 +305,16 @@ fun BrowseScreen(
         loadCuratedHome()
     }
 
+    LaunchedEffect(sidebarOpen) {
+        if (sidebarOpen) {
+            delay(80)
+            runCatching { sidebarTopFocus.requestFocus() }
+        } else {
+            delay(80)
+            runCatching { contentStartFocus.requestFocus() }
+        }
+    }
+
     BackHandler(enabled = sidebarOpen || viewMode != "home_curated" || urlStack.size > 1) {
         stepBack()
     }
@@ -312,24 +332,32 @@ fun BrowseScreen(
                 if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     when (event.nativeKeyEvent.keyCode) {
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            if (!sidebarOpen && isAtLeftmostContent) {
-                                sidebarOpen = true
+                            if (sidebarOpen) {
                                 true
-                            } else false
+                            } else if (activeColumnIndex <= 1) {
+                                sidebarOpen = true
+                                activeColumnIndex = 0
+                                true
+                            } else {
+                                activeColumnIndex = (activeColumnIndex - 1).coerceAtLeast(1)
+                                false
+                            }
                         }
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (sidebarOpen) {
-        LaunchedEffect(Unit) { runCatching { sidebarTopFocus.requestFocus() } }
                                 sidebarOpen = false
+                                activeColumnIndex = 1
                                 true
-                            } else false
+                            } else {
+                                activeColumnIndex += 1
+                                false
+                            }
                         }
                         else -> false
                     }
                 } else false
             }
     ) {
-        // Edge-triggered Left Sidebar (Left opens, Right hides)
         AnimatedVisibility(
             visible = sidebarOpen,
             enter = expandHorizontally(),
@@ -374,9 +402,12 @@ fun BrowseScreen(
                         text = favLabel,
                         icon = Icons.Rounded.Bookmarks,
                         isSelected = viewMode == "watchlist",
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(sidebarTopFocus),
                         onClick = {
                             sidebarOpen = false
+                            activeColumnIndex = 1
                             refreshLists()
                             viewMode = "watchlist"
                         }
@@ -414,6 +445,8 @@ fun BrowseScreen(
                         CinemaActionButton(
                             text = "Back",
                             icon = Icons.Rounded.ArrowBack,
+                            modifier = Modifier.focusRequester(contentStartFocus),
+                            onFocused = { activeColumnIndex = 1 },
                             onClick = { stepBack() }
                         )
                     }
@@ -423,15 +456,10 @@ fun BrowseScreen(
                         fontSize = if (isTelevision) 22.sp else 19.sp,
                         fontWeight = FontWeight.Black,
                         letterSpacing = 1.sp,
-                        modifier = Modifier.clickable { loadCuratedHome() }
+                        modifier = Modifier
+                            .then(if (viewMode == "home_curated") Modifier.focusRequester(contentStartFocus) else Modifier)
+                            .clickable { loadCuratedHome() }
                     )
-                    if (isTelevision) {
-                        Text(
-                            text = "◄ Menu  •  ► Close",
-                            color = Color(0xFF71717A),
-                            fontSize = 11.sp
-                        )
-                    }
                 }
 
                 OutlinedTextField(
@@ -512,7 +540,8 @@ fun BrowseScreen(
                             onToggleFav = {
                                 repo.toggleWatchlist(it)
                                 refreshLists()
-                            }
+                            },
+                            onColumnChange = { activeColumnIndex = it }
                         )
                     }
                 }
@@ -535,7 +564,8 @@ fun BrowseScreen(
                                     onToggleFav = {
                                         repo.toggleWatchlist(featured)
                                         refreshLists()
-                                    }
+                                    },
+                                    onColumnChange = { activeColumnIndex = it }
                                 )
                             }
                         }
@@ -552,6 +582,7 @@ fun BrowseScreen(
                                         CinemaActionButton(
                                             text = "Clear History",
                                             icon = Icons.Rounded.DeleteOutline,
+                                            onFocused = { activeColumnIndex = 1 },
                                             onClick = {
                                                 repo.clearHistory()
                                                 refreshLists()
@@ -559,12 +590,13 @@ fun BrowseScreen(
                                         )
                                     }
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                        items(history, key = { it.url }) { item ->
+                                        itemsIndexed(history, key = { idx, it -> "hist_${idx}_${it.url}" }) { idx, item ->
                                             PosterCard(
                                                 entry = item,
                                                 repo = repo,
                                                 isFav = watchlist.any { it.url == item.url },
                                                 modifier = Modifier.width(minCardWidth),
+                                                onFocused = { activeColumnIndex = idx + 1 },
                                                 onClick = { openMediaEntry(item) },
                                                 onToggleFav = {
                                                     repo.toggleWatchlist(item)
@@ -589,21 +621,22 @@ fun BrowseScreen(
                                 onToggleFav = {
                                     repo.toggleWatchlist(it)
                                     refreshLists()
-                                }
+                                },
+                                onColumnChange = { activeColumnIndex = it }
                             )
                         }
 
-                        // Single Collections section at the bottom of Home
                         if (franchiseCollections.isNotEmpty()) {
                             item {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("Collections", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                        items(franchiseCollections, key = { it.id }) { col ->
+                                        itemsIndexed(franchiseCollections, key = { idx, it -> "col_${idx}_${it.id}" }) { idx, col ->
                                             CollectionHubCard(
                                                 collection = col,
                                                 repo = repo,
                                                 modifier = Modifier.width(minCardWidth),
+                                                onFocused = { activeColumnIndex = idx + 1 },
                                                 onClick = {
                                                     selectedCollection = col
                                                     viewMode = "collection_detail"
@@ -634,7 +667,8 @@ fun BrowseScreen(
                             onToggleFav = {
                                 repo.toggleWatchlist(it)
                                 refreshLists()
-                            }
+                            },
+                            onColumnChange = { activeColumnIndex = it }
                         )
                     }
                 }
@@ -652,7 +686,8 @@ fun BrowseScreen(
                         onToggleFav = {
                             repo.toggleWatchlist(it)
                             refreshLists()
-                        }
+                        },
+                        onColumnChange = { activeColumnIndex = it }
                     )
                 }
 
@@ -672,6 +707,7 @@ fun BrowseScreen(
                                 entry = vid.copy(resumePositionMs = savedPos),
                                 repo = repo,
                                 isFav = watchlist.any { it.url == vid.url },
+                                onFocused = { activeColumnIndex = (idx % 6) + 1 },
                                 onClick = { openMediaEntry(vid.copy(resumePositionMs = savedPos)) },
                                 onToggleFav = {
                                     repo.toggleWatchlist(vid)
@@ -679,11 +715,12 @@ fun BrowseScreen(
                                 }
                             )
                         }
-                        items(data.folders, key = { it.url }) { folder ->
+                        itemsIndexed(data.folders, key = { idx, it -> "f_${idx}_${it.url}" }) { idx, folder ->
                             PosterCard(
                                 entry = folder,
                                 repo = repo,
                                 isFav = watchlist.any { it.url == folder.url },
+                                onFocused = { activeColumnIndex = (idx % 6) + 1 },
                                 onClick = { openMediaEntry(folder) },
                                 onToggleFav = {
                                     if (!folder.isNav) {
@@ -705,6 +742,7 @@ private fun CollectionHubCard(
     collection: FranchiseCollectionItem,
     repo: DhakaFlixRepository,
     modifier: Modifier = Modifier,
+    onFocused: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val lead = collection.items.firstOrNull()
@@ -722,7 +760,10 @@ private fun CollectionHubCard(
         modifier = modifier
             .aspectRatio(0.72f)
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { state ->
+                isFocused = state.isFocused
+                if (state.isFocused) onFocused?.invoke()
+            }
             .clip(RoundedCornerShape(12.dp))
             .background(Brush.linearGradient(listOf(Color(0xFF281216), Color(0xFF14141A))))
             .border(
@@ -784,7 +825,8 @@ private fun HeroSpotlightCard(
     isFav: Boolean,
     isTelevision: Boolean,
     onPlay: () -> Unit,
-    onToggleFav: () -> Unit
+    onToggleFav: () -> Unit,
+    onColumnChange: (Int) -> Unit
 ) {
     var poster by remember(entry.url) { mutableStateOf(entry.posterUrl) }
     LaunchedEffect(entry.url) {
@@ -842,12 +884,14 @@ private fun HeroSpotlightCard(
                         text = "Watch Now",
                         icon = Icons.Rounded.PlayArrow,
                         isPrimary = true,
+                        onFocused = { onColumnChange(1) },
                         onClick = onPlay
                     )
                     CinemaActionButton(
                         text = if (isFav) "In My List" else "My List",
                         icon = if (isFav) Icons.Rounded.Check else Icons.Rounded.BookmarkAdd,
                         isSelected = isFav,
+                        onFocused = { onColumnChange(2) },
                         onClick = onToggleFav
                     )
                 }
@@ -865,7 +909,8 @@ private fun ShelfRowSection(
     repo: DhakaFlixRepository,
     isTopTen: Boolean = false,
     onSelect: (MediaEntry) -> Unit,
-    onToggleFav: (MediaEntry) -> Unit
+    onToggleFav: (MediaEntry) -> Unit,
+    onColumnChange: (Int) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
@@ -882,6 +927,7 @@ private fun ShelfRowSection(
                     isFav = watchlist.any { it.url == item.url },
                     rankNumber = if (isTopTen) idx + 1 else null,
                     modifier = Modifier.width(cardWidth),
+                    onFocused = { onColumnChange(idx + 1) },
                     onClick = { onSelect(item) },
                     onToggleFav = { onToggleFav(item) }
                 )
@@ -897,7 +943,8 @@ private fun MediaGrid(
     minCardWidth: Dp,
     repo: DhakaFlixRepository,
     onSelect: (MediaEntry) -> Unit,
-    onToggleFav: (MediaEntry) -> Unit
+    onToggleFav: (MediaEntry) -> Unit,
+    onColumnChange: (Int) -> Unit
 ) {
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = minCardWidth),
@@ -905,11 +952,12 @@ private fun MediaGrid(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        items(items, key = { it.url }) { item ->
+        itemsIndexed(items, key = { idx, it -> "grid_${idx}_${it.url}" }) { idx, item ->
             PosterCard(
                 entry = item,
                 repo = repo,
                 isFav = watchlist.any { it.url == item.url },
+                onFocused = { onColumnChange((idx % 6) + 1) },
                 onClick = { onSelect(item) },
                 onToggleFav = { onToggleFav(item) }
             )
@@ -925,6 +973,7 @@ fun PosterCard(
     isFav: Boolean,
     rankNumber: Int? = null,
     modifier: Modifier = Modifier,
+    onFocused: (() -> Unit)? = null,
     onClick: () -> Unit,
     onToggleFav: () -> Unit
 ) {
@@ -942,7 +991,10 @@ fun PosterCard(
         modifier = modifier
             .aspectRatio(if (entry.isNav) 1.45f else 0.68f)
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged { state ->
+                isFocused = state.isFocused
+                if (state.isFocused) onFocused?.invoke()
+            }
             .clip(RoundedCornerShape(12.dp))
             .background(Brush.linearGradient(listOf(Color(0xFF282832), Color(0xFF16161B))))
             .border(
