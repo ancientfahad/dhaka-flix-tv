@@ -204,7 +204,7 @@ fun BrowseScreen(
         }
         isLoading = true
         scope.launch {
-            runCatching { repo.loadDynamicHomeShelves() }
+            runCatching { loadMojaDynamicHome(repo) }
                 .onSuccess { (hero, shelves) ->
                     featuredEntry = hero
                     curatedShelves = shelves
@@ -327,7 +327,7 @@ fun BrowseScreen(
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                         Text(
-                            text = "MOJAFLIXTIME",
+                            text = "MojaFlix",
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Black,
@@ -393,7 +393,7 @@ fun BrowseScreen(
                     }
                     if (!sidebarOpen) {
                         Text(
-                            text = "MOJAFLIXTIME",
+                            text = "MojaFlix",
                             color = Color.White,
                             fontSize = if (isTelevision) 21.sp else 18.sp,
                             fontWeight = FontWeight.Black,
@@ -650,7 +650,7 @@ private fun HeroSpotlightCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "FEATURED ON MOJAFLIXTIME",
+                    text = "FEATURED ON MOJAFLIX",
                     color = Color(0xFFE50914),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,

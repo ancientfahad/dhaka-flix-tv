@@ -3,6 +3,7 @@ package com.dhakaflix.tv
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.view.KeyEvent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -20,7 +21,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -33,14 +33,13 @@ import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 
-private fun playCinemaIntroChime() {
+private fun playMojaFlixChime() {
     runCatching {
         val sampleRate = 44100
         val durationSec = 1.15
         val numSamples = (sampleRate * durationSec).toInt()
         val pcm = ShortArray(numSamples)
 
-        // Warm cinematic fifth + octave swell (D2 = 73.42 Hz, A2 = 110 Hz, D3 = 146.83 Hz)
         val freqs = doubleArrayOf(73.42, 110.0, 146.83)
         for (i in 0 until numSamples) {
             val t = i.toDouble() / sampleRate.toDouble()
@@ -51,12 +50,14 @@ private fun playCinemaIntroChime() {
             for (f in freqs) {
                 sample += sin(2.0 * PI * f * t) * 0.34
             }
-            // Subtle rising shimmer harmonic after 0.25s
             if (t > 0.25) {
                 val shimmerEnv = ((t - 0.25) / 0.2).coerceIn(0.0, 1.0) * exp(-3.2 * (t - 0.25))
                 sample += sin(2.0 * PI * 293.66 * t) * 0.14 * shimmerEnv
             }
-            pcm[i] = (sample * env * Short.MAX_VALUE * 0.55).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            pcm[i] = (sample * env * Short.MAX_VALUE * 0.55)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
         }
 
         val track = AudioTrack.Builder()
@@ -101,7 +102,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
-        scope.launch(Dispatchers.IO) { playCinemaIntroChime() }
+        scope.launch(Dispatchers.IO) { playMojaFlixChime() }
         launch {
             logoAlpha.animateTo(1f, animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing))
         }
@@ -126,7 +127,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
             )
             .focusable()
             .onKeyEvent { event ->
-                if (event.nativeKeyEvent.action == android.view.KeyEvent.ACTION_DOWN) {
+                if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     finishOnce()
                     true
                 } else false
@@ -139,7 +140,6 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 .scale(logoScale.value)
                 .alpha(logoAlpha.value)
         ) {
-            // Emblem Mark
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -149,9 +149,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                     modifier = Modifier
                         .size(54.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            Brush.linearGradient(listOf(Color(0xFFE50914), Color(0xFF8F040C)))
-                        )
+                        .background(Brush.linearGradient(listOf(Color(0xFFE50914), Color(0xFF8F040C))))
                 ) {
                     Text(
                         text = "▶",
@@ -162,18 +160,17 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 }
 
                 Text(
-                    text = "MOJAFLIXTIME",
+                    text = "MojaFlix",
                     color = Color(0xFFE50914),
-                    fontSize = 42.sp,
+                    fontSize = 38.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 4.sp,
+                    letterSpacing = 2.sp,
                     textAlign = TextAlign.Center
                 )
             }
 
             Spacer(Modifier.height(14.dp))
 
-            // Crimson Sweep Line
             Box(
                 modifier = Modifier
                     .width(210.dp)
