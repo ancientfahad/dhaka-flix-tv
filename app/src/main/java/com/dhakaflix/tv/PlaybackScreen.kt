@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -193,6 +195,28 @@ fun PlaybackScreen(
         return if (d != C.TIME_UNSET && d > 0L) d else durationMs
     }
 
+    var seekStatusNote by remember { mutableStateOf("") }
+
+    fun buildMediaItemWithSubs(entry: MediaEntry, subs: List<SubtitleFile>): MediaItem {
+        val subConfigs = subs.mapIndexed { idx, sf ->
+            val mime = when {
+                sf.name.endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
+                sf.name.endsWith(".ass", true) || sf.name.endsWith(".ssa", true) -> MimeTypes.TEXT_SSA
+                else -> MimeTypes.APPLICATION_SUBRIP
+            }
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(sf.url))
+                .setMimeType(mime)
+                .setLanguage("en")
+                .setLabel("SRT: ${sf.name}")
+                .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
+                .build()
+        }
+        return MediaItem.Builder()
+            .setUri(entry.url)
+            .setSubtitleConfigurations(subConfigs)
+            .build()
+    }
+
     fun seekToMs(targetMs: Long) {
         wakeHud()
         val effDur = getEffectiveDurationMs()
@@ -201,44 +225,45 @@ fun PlaybackScreen(
         } else {
             targetMs.coerceAtLeast(0L)
         }
+        val beforePos = exoPlayer.currentPosition.coerceAtLeast(0L)
         lastSeekAtMs = System.currentTimeMillis()
         positionMs = clamped
         scrubPreviewMs = clamped
 
         if (exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
             exoPlayer.seekTo(clamped)
+            seekStatusNote = "Seek → ${formatMs(clamped)}"
+        } else {
+            val item = buildMediaItemWithSubs(activeEntry, activeSubs)
+            exoPlayer.setMediaItem(item, clamped)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+            seekStatusNote = "Reloaded @ ${formatMs(clamped)}"
         }
+
+        // If the container/server ignores in-place seekTo (common on unindexed MKVs), reload at target timestamp
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        mainHandler.postDelayed({
+            val afterPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (abs(afterPos - beforePos) < 1500L && abs(clamped - beforePos) > 2000L) {
+                val wasPlaying = exoPlayer.playWhenReady
+                val item = buildMediaItemWithSubs(activeEntry, activeSubs)
+                exoPlayer.setMediaItem(item, clamped)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = wasPlaying
+                seekStatusNote = "Stream seek fallback @ ${formatMs(clamped)}"
+            }
+        }, 550L)
     }
 
     fun seekRelative(deltaMs: Long) {
-        wakeHud()
         val curPos = if (isScrubbing) {
             scrubPreviewMs
         } else {
             val playerPos = exoPlayer.currentPosition
             if (playerPos >= 0L) playerPos else positionMs
         }
-        val effDur = getEffectiveDurationMs()
-        val target = if (effDur > 0L) {
-            (curPos + deltaMs).coerceIn(0L, effDur)
-        } else {
-            (curPos + deltaMs).coerceAtLeast(0L)
-        }
-        lastSeekAtMs = System.currentTimeMillis()
-        positionMs = target
-        scrubPreviewMs = target
-
-        when {
-            deltaMs < 0L && exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_BACK) && effDur <= 0L -> {
-                exoPlayer.seekBack()
-            }
-            deltaMs > 0L && exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_FORWARD) && effDur <= 0L -> {
-                exoPlayer.seekForward()
-            }
-            exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) -> {
-                exoPlayer.seekTo(target)
-            }
-        }
+        seekToMs(curPos + deltaMs)
     }
 
     fun applySubtitleTrackSelection(index: Int) {
@@ -586,6 +611,7 @@ fun PlaybackScreen(
                         maxLines = 1
                     )
                     val hintText = when {
+                        seekStatusNote.isNotEmpty() -> seekStatusNote
                         !isSeekable -> "Stream does not advertise Matroska Cues index — use -10s / +15s"
                         isTelevision && stageHasFocus -> "◄ / ► Seek 10s/15s  •  OK Play/Pause  •  ▼ Controls"
                         isTelevision -> "◄ / ► Select Control  •  OK Confirm  •  ▲ Fullscreen"
@@ -634,18 +660,40 @@ fun PlaybackScreen(
                     0f
                 }
 
-                // Single unified pointerInput handles BOTH tap-to-seek AND horizontal drag scrubbing cleanly
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(formatMs(displayPos), color = Color.White, fontSize = 12.sp)
 
                     var barFocused by remember { mutableStateOf(false) }
+                    val sliderMax = if (effDur > 0L) effDur.toFloat() else 1f
+                    val sliderVal = if (effDur > 0L) displayPos.toFloat().coerceIn(0f, sliderMax) else 0f
 
-                    Box(
-                        contentAlignment = Alignment.CenterStart,
+                    Slider(
+                        value = sliderVal,
+                        valueRange = 0f..sliderMax,
+                        onValueChange = { newVal ->
+                            wakeHud()
+                            if (effDur > 0L) {
+                                isScrubbing = true
+                                scrubPreviewMs = newVal.toLong()
+                            }
+                        },
+                        onValueChangeFinished = {
+                            if (effDur > 0L) {
+                                val target = scrubPreviewMs
+                                isScrubbing = false
+                                seekToMs(target)
+                            } else {
+                                isScrubbing = false
+                            }
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = if (barFocused || isScrubbing) Color.White else Color(0xFFE50914),
+                            activeTrackColor = Color(0xFFE50914),
+                            inactiveTrackColor = Color(0x44FFFFFF)
+                        ),
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 12.dp)
-                            .height(36.dp)
+                            .padding(horizontal = 10.dp)
                             .onFocusChanged { barFocused = it.isFocused }
                             .onKeyEvent { event ->
                                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
@@ -661,76 +709,7 @@ fun PlaybackScreen(
                                     else -> false
                                 }
                             }
-                            .focusable()
-                            .pointerInput(effDur) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    wakeHud()
-                                    val widthPx = size.width.coerceAtLeast(1).toFloat()
-                                    val durNow = getEffectiveDurationMs()
-
-                                    fun xToMs(x: Float): Long {
-                                        val frac = (x / widthPx).coerceIn(0f, 1f)
-                                        return if (durNow > 0L) (frac * durNow).toLong() else 0L
-                                    }
-
-                                    var totalDx = 0f
-                                    if (durNow > 0L) {
-                                        isScrubbing = true
-                                        scrubPreviewMs = xToMs(down.position.x)
-                                    }
-
-                                    val dragged = horizontalDrag(down.id) { change ->
-                                        change.consume()
-                                        wakeHud()
-                                        totalDx += abs(change.position.x - change.previousPosition.x)
-                                        if (durNow > 0L) {
-                                            isScrubbing = true
-                                            scrubPreviewMs = xToMs(change.position.x)
-                                        }
-                                    }
-
-                                    if (durNow > 0L) {
-                                        if (dragged && totalDx > 4f) {
-                                            seekToMs(scrubPreviewMs)
-                                        } else if (!changeConsumedTap(totalDx)) {
-                                            seekToMs(xToMs(down.position.x))
-                                        }
-                                    } else {
-                                        val frac = (down.position.x / widthPx).coerceIn(0f, 1f)
-                                        seekRelative(if (frac >= 0.5f) 15_000L else -10_000L)
-                                    }
-                                    isScrubbing = false
-                                }
-                            }
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(if (barFocused || isScrubbing) 9.dp else 6.dp)
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(if (barFocused) Color(0x66FFFFFF) else Color(0x44FFFFFF))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(sliderFraction)
-                                    .fillMaxHeight()
-                                    .background(if (barFocused) Color.White else Color(0xFFE50914))
-                            )
-                        }
-
-                        // Thumb indicator so pulling/dragging has a clear visual handle
-                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                            val thumbOffset = maxWidth * sliderFraction
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = thumbOffset - 8.dp)
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isScrubbing || barFocused) Color.White else Color(0xFFE50914))
-                            )
-                        }
-                    }
+                    )
 
                     Text(formatMs(effDur), color = Color.White, fontSize = 12.sp)
                 }
