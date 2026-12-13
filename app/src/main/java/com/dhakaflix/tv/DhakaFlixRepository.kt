@@ -315,9 +315,12 @@ class DhakaFlixRepository(context: Context) {
             }.getOrNull()
         }
 
-        val found = (if (!year.isNullOrBlank()) queryImdb("$clean $year") else null) ?: queryImdb(clean)
-        posterMemCache[key] = found.orEmpty()
-        prefs.edit().putString(key, found.orEmpty()).apply()
+        val found = (if (!year.isNullOrBlank()) queryImdb("$clean $year") else null)
+            ?: if (year.isNullOrBlank()) queryImdb(clean) else null
+        if (!found.isNullOrEmpty()) {
+            posterMemCache[key] = found
+            prefs.edit().putString(key, found).apply()
+        }
         found
     }
 

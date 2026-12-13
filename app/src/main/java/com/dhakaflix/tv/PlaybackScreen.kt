@@ -3,8 +3,8 @@ package com.dhakaflix.tv
 import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
-import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -55,11 +57,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.extractor.DefaultExtractorsFactory
-import androidx.media3.extractor.mp4.Mp4Extractor
-import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
@@ -68,7 +69,6 @@ import java.util.concurrent.atomic.AtomicLong
 
 data class TrackOption(val label: String, val groupIndex: Int, val trackIndex: Int)
 
-// Live Zero-Rebuffering Subtitle Offset Renderer (shifts embedded MKV & external SRT cues in real time!)
 @OptIn(UnstableApi::class)
 private class SubtitleOffsetRenderer(
     baseRenderer: Renderer,
@@ -124,7 +124,7 @@ fun PlaybackScreen(
 
     var currentIdx by remember { mutableIntStateOf(initialIndex) }
     var activeEntry by remember { mutableStateOf(initialVideo) }
-    var activeSubs by remember { mutableStateOf(externalSubs) }
+    val activeSubs by remember { mutableStateOf(externalSubs) }
 
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -137,14 +137,14 @@ fun PlaybackScreen(
     var stageHasFocus by remember { mutableStateOf(true) }
     var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Active Menu: null | "audio" | "subs" | "sync" | "style"
+    // Single unified menu: null | "audio" | "cc"
     var openMenu by remember { mutableStateOf<String?>(null) }
+    var ccSection by remember { mutableStateOf("tracks") } // tracks | sync | style
 
-    // Live Subtitle Delay (in milliseconds; +500ms delays subtitles by 0.5s, -500ms shows them 0.5s earlier)
     val subtitleDelayUsRef = remember { AtomicLong(0L) }
     var subtitleDelayMs by remember { mutableLongStateOf(0L) }
 
-    var subSizeSp by remember { mutableFloatStateOf(if (isTelevision) 24f else 19f) }
+    var subSizeSp by remember { mutableFloatStateOf(if (isTelevision) 24f else 18f) }
     var subColor by remember { mutableStateOf(Color.White) }
 
     var audioTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
@@ -153,7 +153,6 @@ fun PlaybackScreen(
     var selectedSubIdx by remember { mutableIntStateOf(0) }
     var currentTracksSnapshot by remember { mutableStateOf(Tracks.EMPTY) }
 
-    // Build ExoPlayer with reliable HTTP byte-range seeking, MKV/MP4 extractors & FFmpeg 5.1 audio + Live Subtitle Sync
     val exoPlayer = remember {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
@@ -169,6 +168,7 @@ fun PlaybackScreen(
 
         ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setSeekParameters(SeekParameters.EXACT)
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(15_000L)
             .build()
@@ -182,7 +182,6 @@ fun PlaybackScreen(
         }
     }
 
-    // Safe relative seeking that NEVER clamps to 0L when duration is still loading or C.TIME_UNSET!
     fun seekRelative(deltaMs: Long) {
         wakeHud()
         val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -196,13 +195,34 @@ fun PlaybackScreen(
         positionMs = target
     }
 
+    fun applySubtitleTrackSelection(index: Int) {
+        if (index < 0 || index >= subTracks.size) {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+            selectedSubIdx = -1
+            return
+        }
+        val track = subTracks[index]
+        if (track.groupIndex < currentTracksSnapshot.groups.size) {
+            val grp = currentTracksSnapshot.groups[track.groupIndex].mediaTrackGroup
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(grp, track.trackIndex))
+                .build()
+            selectedSubIdx = index
+        }
+    }
+
     fun adjustSubtitleDelay(deltaMs: Long, reset: Boolean = false) {
         wakeHud()
         subtitleDelayMs = if (reset) 0L else (subtitleDelayMs + deltaMs).coerceIn(-60_000L, 60_000L)
         subtitleDelayUsRef.set(subtitleDelayMs * 1_000L)
-        // Micro-nudge subtitle renderer if paused so user sees updated cue immediately
-        if (!exoPlayer.isPlaying) {
-            exoPlayer.seekTo(exoPlayer.currentPosition)
+        // Re-apply active text track override so renderer picks up new offset immediately without needing Off -> On
+        if (selectedSubIdx >= 0 && selectedSubIdx < subTracks.size) {
+            applySubtitleTrackSelection(selectedSubIdx)
         }
     }
 
@@ -211,7 +231,6 @@ fun PlaybackScreen(
         repo.saveProgress(activeEntry, exoPlayer.currentPosition.coerceAtLeast(0L), dur)
     }
 
-    // FIX #1: Immediately pause & save progress when user presses Google TV HOME button or switches apps!
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -224,13 +243,10 @@ fun PlaybackScreen(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun loadMediaIntoPlayer(entry: MediaEntry, subs: List<SubtitleFile>) {
-        // Reset subtitle offset for new movie/episode
         subtitleDelayMs = 0L
         subtitleDelayUsRef.set(0L)
 
@@ -262,15 +278,13 @@ fun PlaybackScreen(
         exoPlayer.playWhenReady = true
     }
 
-    // Keyed strictly on URL + Episode index so saving history NEVER reloads the video from scratch!
     LaunchedEffect(activeEntry.url, currentIdx) {
         loadMediaIntoPlayer(activeEntry, activeSubs)
         delay(150)
         runCatching { stageFocus.requestFocus() }
     }
 
-    // Auto-focus first item inside Audio/Subtitle/Sync popover on Google TV remote
-    LaunchedEffect(openMenu) {
+    LaunchedEffect(openMenu, ccSection) {
         if (openMenu != null && isTelevision) {
             delay(120)
             runCatching { menuFirstItemFocus.requestFocus() }
@@ -333,16 +347,15 @@ fun PlaybackScreen(
                 audioTracks = aList
                 subTracks = sList
 
-                // Smart auto-select non-forced English subtitle on first load so user doesn't have to toggle off/on!
                 if (!anySubSelected && selectedSubIdx >= 0 && sList.isNotEmpty()) {
                     val bestIdx = sList.indexOfFirst {
                         !it.label.contains("Forced", true) &&
                             (it.label.contains("EN", true) || it.label.contains("SRT:", true))
                     }.takeIf { it >= 0 } ?: sList.indexOfFirst { !it.label.contains("Forced", true) }.takeIf { it >= 0 } ?: 0
 
+                    selectedSubIdx = bestIdx
                     val chosen = sList[bestIdx]
                     val grp = tracks.groups[chosen.groupIndex].mediaTrackGroup
-                    selectedSubIdx = bestIdx
                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                         .buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -359,7 +372,6 @@ fun PlaybackScreen(
         }
     }
 
-    // Smooth UI clock & idle HUD auto-hide
     LaunchedEffect(Unit) {
         var tick = 0
         while (true) {
@@ -375,14 +387,11 @@ fun PlaybackScreen(
             if (isPlaying && positionMs > 5_000L && tick % 10 == 0) {
                 saveCurrentProgress()
             }
-            // Only auto-hide HUD after 4.5s of inactivity when no menu is open
             if (hudVisible && isPlaying && !isScrubbing && openMenu == null &&
                 System.currentTimeMillis() - lastInteraction > 4500L
             ) {
                 hudVisible = false
-                if (isTelevision) {
-                    runCatching { stageFocus.requestFocus() }
-                }
+                if (isTelevision) runCatching { stageFocus.requestFocus() }
             }
         }
     }
@@ -407,21 +416,18 @@ fun PlaybackScreen(
 
     val edgePad = if (isTelevision) 38.dp else 18.dp
     val syncSign = if (subtitleDelayMs > 0) "+" else ""
-    val syncLabelText = if (subtitleDelayMs == 0L) "CC Sync" else "Sync: $syncSign${"%.1f".format(subtitleDelayMs / 1000.0)}s"
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .onKeyEvent {
-                // Reset HUD idle timer whenever ANY remote button is pressed anywhere in the player
                 if (it.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     lastInteraction = System.currentTimeMillis()
                 }
                 false
             }
     ) {
-        // 1. Video & Subtitle Surface (Explicitly non-focusable so PlayerView NEVER steals Google TV remote focus!)
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -438,24 +444,24 @@ fun PlaybackScreen(
             },
             update = { view ->
                 view.subtitleView?.apply {
-                    setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, subSizeSp)
+                    setApplyEmbeddedStyles(false)
+                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subSizeSp)
                     setStyle(
                         CaptionStyleCompat(
                             subColor.toArgb(),
-                            android.graphics.Color.argb(180, 0, 0, 0),
+                            android.graphics.Color.argb(185, 0, 0, 0),
                             android.graphics.Color.TRANSPARENT,
                             CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
                             android.graphics.Color.BLACK,
                             Typeface.DEFAULT_BOLD
                         )
                     )
+                    invalidate()
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Invisible Fullscreen Remote/Touch Stage Catcher
-        // When stage holds focus: Left/Right seeks immediately, OK pauses/plays, Up/Down reveals & focuses HUD buttons!
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -507,7 +513,6 @@ fun PlaybackScreen(
             )
         }
 
-        // 3. Cinema HUD Overlay (Top Title + Bottom Scrubber & D-Pad Control Deck)
         if (hudVisible || openMenu != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -529,16 +534,17 @@ fun PlaybackScreen(
                     if (isTelevision) {
                         Text(
                             text = if (stageHasFocus)
-                                "◄ / ► Instant Seek 10s/15s   •   OK Play/Pause   •   Press ▼ to Highlight Player Controls"
+                                "◄ / ► Seek 10s/15s  •  OK Play/Pause  •  ▼ Controls"
                             else
-                                "◄ / ► Navigate Controls   •   OK Select   •   Press ▲ to Return to Fullscreen Seek Mode",
+                                "◄ / ► Select Control  •  OK Confirm  •  ▲ Fullscreen",
                             color = Color(0xFFD4D4DC),
                             fontSize = 12.sp
                         )
                     }
                 }
-                HybridPillButton(
-                    text = "✕ Exit",
+                CinemaActionButton(
+                    text = "Exit",
+                    icon = Icons.Rounded.Close,
                     onClick = {
                         saveCurrentProgress()
                         exoPlayer.pause()
@@ -554,7 +560,6 @@ fun PlaybackScreen(
                     .padding(horizontal = edgePad, vertical = 16.dp)
                     .align(Alignment.BottomCenter)
                     .onKeyEvent { event ->
-                        // Pressing UP from the bottom button bar returns focus to fullscreen instant-seek stage
                         if (isTelevision && openMenu == null &&
                             event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
                             event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP
@@ -572,7 +577,6 @@ fun PlaybackScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(formatMs(displayPos), color = Color.White, fontSize = 12.sp)
                     if (isTelevision) {
-                        // Clean non-focus-trapping TV timeline bar (use -10s / +15s buttons or press ▲ then ◄/► to scrub rapidly)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -614,13 +618,14 @@ fun PlaybackScreen(
 
                 if (isTelevision) Spacer(Modifier.height(12.dp))
 
-                // D-Pad & Touch Action Deck
+                // Modern Icon Control Deck (Single unified CC button!)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.horizontalScroll(rememberScrollState())
                 ) {
-                    HybridPillButton(
-                        text = if (isPlaying) "⏸ Pause" else "▶ Play",
+                    CinemaActionButton(
+                        text = if (isPlaying) "Pause" else "Play",
+                        icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         isPrimary = true,
                         modifier = Modifier.focusRequester(playBtnFocus),
                         onClick = {
@@ -629,23 +634,21 @@ fun PlaybackScreen(
                         }
                     )
 
-                    HybridPillButton(
-                        text = "⏪ -10s",
+                    CinemaActionButton(
+                        text = "-10s",
+                        icon = Icons.Rounded.Replay10,
                         onClick = { seekRelative(-10_000L) }
                     )
 
-                    HybridPillButton(
-                        text = "+15s ⏩",
+                    CinemaActionButton(
+                        text = "+15s",
+                        icon = Icons.Rounded.Forward10,
                         onClick = { seekRelative(15_000L) }
                     )
 
-                    HybridPillButton(
-                        text = "+60s ⏭",
-                        onClick = { seekRelative(60_000L) }
-                    )
-
-                    HybridPillButton(
-                        text = "Audio (${audioTracks.size})",
+                    CinemaActionButton(
+                        text = "Audio",
+                        icon = Icons.Rounded.Audiotrack,
                         isSelected = openMenu == "audio",
                         onClick = {
                             wakeHud()
@@ -653,36 +656,23 @@ fun PlaybackScreen(
                         }
                     )
 
-                    HybridPillButton(
-                        text = if (selectedSubIdx >= 0 && subTracks.isNotEmpty()) "CC: On" else "CC: Off",
-                        isSelected = openMenu == "subs",
+                    CinemaActionButton(
+                        text = if (subtitleDelayMs != 0L) "CC ($syncSign${"%.1f".format(subtitleDelayMs / 1000.0)}s)" else "CC",
+                        icon = Icons.Rounded.Subtitles,
+                        isSelected = openMenu == "cc" || subtitleDelayMs != 0L,
                         onClick = {
                             wakeHud()
-                            openMenu = if (openMenu == "subs") null else "subs"
-                        }
-                    )
-
-                    HybridPillButton(
-                        text = syncLabelText,
-                        isSelected = openMenu == "sync" || subtitleDelayMs != 0L,
-                        onClick = {
-                            wakeHud()
-                            openMenu = if (openMenu == "sync") null else "sync"
-                        }
-                    )
-
-                    HybridPillButton(
-                        text = "CC Style",
-                        isSelected = openMenu == "style",
-                        onClick = {
-                            wakeHud()
-                            openMenu = if (openMenu == "style") null else "style"
+                            if (openMenu == "cc") openMenu = null else {
+                                ccSection = "tracks"
+                                openMenu = "cc"
+                            }
                         }
                     )
 
                     if (currentIdx < playlist.size - 1) {
-                        HybridPillButton(
-                            text = "Next Ep ⏭",
+                        CinemaActionButton(
+                            text = "Next",
+                            icon = Icons.Rounded.SkipNext,
                             onClick = {
                                 val next = playlist[currentIdx + 1]
                                 currentIdx += 1
@@ -694,15 +684,15 @@ fun PlaybackScreen(
             }
         }
 
-        // 4. Modal Popovers (Audio, Subtitles, Live Subtitle Sync & Subtitle Appearance)
+        // Unified Popover for Audio & Single CC Menu (Tracks, Sync & Size/Color)
         if (openMenu != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .widthIn(min = 310.dp, max = 400.dp)
-                    .heightIn(max = 360.dp)
+                    .widthIn(min = 320.dp, max = 420.dp)
+                    .heightIn(max = 380.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xF7181820))
+                    .background(Color(0xF8181820))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -712,12 +702,13 @@ fun PlaybackScreen(
                 when (openMenu) {
                     "audio" -> {
                         Column {
-                            Text("Select Audio Track", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text("Audio Track", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Spacer(Modifier.height(12.dp))
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(audioTracks) { idx, track ->
-                                    HybridPillButton(
+                                    CinemaActionButton(
                                         text = track.label,
+                                        icon = Icons.Rounded.VolumeUp,
                                         isSelected = idx == selectedAudioIdx,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -738,124 +729,109 @@ fun PlaybackScreen(
                         }
                     }
 
-                    "subs" -> {
-                        Column {
-                            Text("Select Subtitles", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Spacer(Modifier.height(12.dp))
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                item {
-                                    HybridPillButton(
-                                        text = "Off",
-                                        isSelected = selectedSubIdx == -1,
-                                        modifier = Modifier.fillMaxWidth().focusRequester(menuFirstItemFocus),
-                                        onClick = {
-                                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                                .buildUpon()
-                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                                .build()
-                                            selectedSubIdx = -1
-                                            openMenu = null
-                                            if (isTelevision) runCatching { playBtnFocus.requestFocus() }
-                                        }
-                                    )
-                                }
-                                itemsIndexed(subTracks) { idx, track ->
-                                    HybridPillButton(
-                                        text = track.label,
-                                        isSelected = idx == selectedSubIdx,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        onClick = {
-                                            val grp = currentTracksSnapshot.groups[track.groupIndex].mediaTrackGroup
-                                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                                .buildUpon()
-                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                                .setOverrideForType(TrackSelectionOverride(grp, track.trackIndex))
-                                                .build()
-                                            selectedSubIdx = idx
-                                            openMenu = null
-                                            if (isTelevision) runCatching { playBtnFocus.requestFocus() }
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    "sync" -> {
+                    "cc" -> {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                text = "Subtitle Timing Sync (${syncSign}${"%.1f".format(subtitleDelayMs / 1000.0)}s)",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
-                            )
-                            Text(
-                                text = "Negative (-) shows subtitles earlier • Positive (+) delays subtitles",
-                                color = Color(0xFFA1A1AA),
-                                fontSize = 12.sp
-                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                HybridPillButton(
-                                    text = "-0.5s",
+                                CinemaActionButton(
+                                    text = "Tracks",
+                                    icon = Icons.Rounded.ClosedCaption,
+                                    isSelected = ccSection == "tracks",
                                     modifier = Modifier.focusRequester(menuFirstItemFocus),
-                                    onClick = { adjustSubtitleDelay(-500L) }
+                                    onClick = { ccSection = "tracks" }
                                 )
-                                HybridPillButton(
-                                    text = "-0.1s",
-                                    onClick = { adjustSubtitleDelay(-100L) }
+                                CinemaActionButton(
+                                    text = "Sync",
+                                    icon = Icons.Rounded.Sync,
+                                    isSelected = ccSection == "sync",
+                                    onClick = { ccSection = "sync" }
                                 )
-                                HybridPillButton(
-                                    text = "Reset 0s",
-                                    isSelected = subtitleDelayMs == 0L,
-                                    onClick = { adjustSubtitleDelay(0L, reset = true) }
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                HybridPillButton(
-                                    text = "+0.1s",
-                                    onClick = { adjustSubtitleDelay(100L) }
-                                )
-                                HybridPillButton(
-                                    text = "+0.5s",
-                                    onClick = { adjustSubtitleDelay(500L) }
+                                CinemaActionButton(
+                                    text = "Style",
+                                    icon = Icons.Rounded.FormatSize,
+                                    isSelected = ccSection == "style",
+                                    onClick = { ccSection = "style" }
                                 )
                             }
-                            HybridPillButton(
-                                text = "Done",
-                                isPrimary = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    openMenu = null
-                                    if (isTelevision) runCatching { playBtnFocus.requestFocus() }
-                                }
-                            )
-                        }
-                    }
 
-                    "style" -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Subtitle Size & Color", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("S" to 16f, "M" to 22f, "L" to 28f, "XL" to 34f).forEachIndexed { i, (lbl, spVal) ->
-                                    HybridPillButton(
-                                        text = lbl,
-                                        isSelected = subSizeSp == spVal,
-                                        modifier = if (i == 0) Modifier.focusRequester(menuFirstItemFocus) else Modifier,
-                                        onClick = { subSizeSp = spVal }
-                                    )
+                            when (ccSection) {
+                                "tracks" -> {
+                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f, fill = false)) {
+                                        item {
+                                            CinemaActionButton(
+                                                text = "Subtitles Off",
+                                                icon = Icons.Rounded.SubtitlesOff,
+                                                isSelected = selectedSubIdx == -1,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = {
+                                                    applySubtitleTrackSelection(-1)
+                                                    openMenu = null
+                                                    if (isTelevision) runCatching { playBtnFocus.requestFocus() }
+                                                }
+                                            )
+                                        }
+                                        itemsIndexed(subTracks) { idx, track ->
+                                            CinemaActionButton(
+                                                text = track.label,
+                                                icon = Icons.Rounded.Subtitles,
+                                                isSelected = idx == selectedSubIdx,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                onClick = {
+                                                    applySubtitleTrackSelection(idx)
+                                                    openMenu = null
+                                                    if (isTelevision) runCatching { playBtnFocus.requestFocus() }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                "sync" -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "Offset: $syncSign${"%.1f".format(subtitleDelayMs / 1000.0)}s",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            CinemaActionButton(text = "-0.5s", onClick = { adjustSubtitleDelay(-500L) })
+                                            CinemaActionButton(text = "-0.1s", onClick = { adjustSubtitleDelay(-100L) })
+                                            CinemaActionButton(text = "0s", isSelected = subtitleDelayMs == 0L, onClick = { adjustSubtitleDelay(0L, reset = true) })
+                                            CinemaActionButton(text = "+0.1s", onClick = { adjustSubtitleDelay(100L) })
+                                            CinemaActionButton(text = "+0.5s", onClick = { adjustSubtitleDelay(500L) })
+                                        }
+                                    }
+                                }
+
+                                "style" -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Font Size", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf("S" to 15f, "M" to 20f, "L" to 26f, "XL" to 32f).forEach { (lbl, spVal) ->
+                                                CinemaActionButton(
+                                                    text = lbl,
+                                                    isSelected = subSizeSp == spVal,
+                                                    onClick = { subSizeSp = spVal }
+                                                )
+                                            }
+                                        }
+                                        Text("Text Color", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            listOf("White" to Color.White, "Yellow" to Color(0xFFFACC15), "Cyan" to Color(0xFF38BDF8)).forEach { (name, col) ->
+                                                CinemaActionButton(
+                                                    text = name,
+                                                    isSelected = subColor == col,
+                                                    onClick = { subColor = col }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("White" to Color.White, "Yellow" to Color(0xFFFACC15), "Cyan" to Color(0xFF38BDF8)).forEach { (name, col) ->
-                                    HybridPillButton(
-                                        text = name,
-                                        isSelected = subColor == col,
-                                        onClick = { subColor = col }
-                                    )
-                                }
-                            }
-                            HybridPillButton(
+
+                            CinemaActionButton(
                                 text = "Done",
+                                icon = Icons.Rounded.Check,
                                 isPrimary = true,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {

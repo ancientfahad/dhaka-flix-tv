@@ -44,8 +44,9 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 
 @Composable
-fun HybridPillButton(
+fun CinemaActionButton(
     text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     isSelected: Boolean = false,
     isPrimary: Boolean = false,
     modifier: Modifier = Modifier,
@@ -54,20 +55,31 @@ fun HybridPillButton(
     var isFocused by remember { mutableStateOf(false) }
     val bgColor = when {
         isFocused -> Color.White
-        isSelected || isPrimary -> Color(0xFFE50914)
-        else -> Color(0xFF25252D)
+        isPrimary -> Color(0xFFE50914)
+        isSelected -> Color(0xFF33333D)
+        else -> Color(0xFF1E1E26)
     }
-    val txtColor = if (isFocused) Color.Black else Color.White
+    val contentColor = when {
+        isFocused -> Color.Black
+        isPrimary -> Color.White
+        isSelected -> Color(0xFFFF6B72)
+        else -> Color(0xFFF4F4F6)
+    }
 
-    Box(
-        contentAlignment = Alignment.Center,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
             .border(
                 width = if (isFocused) 2.dp else 1.dp,
-                color = if (isFocused) Color(0xFFE50914) else Color(0x26FFFFFF),
-                shape = RoundedCornerShape(999.dp)
+                color = when {
+                    isFocused -> Color(0xFFE50914)
+                    isSelected -> Color(0x88E50914)
+                    else -> Color(0x22FFFFFF)
+                },
+                shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .onKeyEvent { event ->
@@ -84,11 +96,19 @@ fun HybridPillButton(
             }
             .focusable()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 9.dp)
+            .padding(horizontal = 13.dp, vertical = 9.dp)
     ) {
+        if (icon != null) {
+            androidx.compose.material3.Icon(
+                imageVector = icon,
+                contentDescription = text,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp)
+            )
+        }
         Text(
             text = text,
-            color = txtColor,
+            color = contentColor,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
@@ -193,7 +213,7 @@ fun BrowseScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (urlStack.size > 1 || viewMode != "browse") {
-                    HybridPillButton(text = "← Back", onClick = { stepBack() })
+                    CinemaActionButton(text = "← Back", onClick = { stepBack() })
                 }
                 Text(
                     text = "DHAKA-FLIX",
@@ -248,7 +268,7 @@ fun BrowseScreen(
         ) {
             items(repo.categories) { cat ->
                 val isSelected = viewMode == "browse" && activeTabId == cat.id
-                HybridPillButton(
+                CinemaActionButton(
                     text = cat.name,
                     isSelected = isSelected,
                     onClick = {
@@ -262,7 +282,7 @@ fun BrowseScreen(
             item {
                 val favCount = watchlist.size
                 val label = if (favCount > 0) "♥ My List ($favCount)" else "♥ My List"
-                HybridPillButton(
+                CinemaActionButton(
                     text = label,
                     isSelected = viewMode == "watchlist",
                     onClick = {
@@ -287,7 +307,7 @@ fun BrowseScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("ISP Connection Error: $errorMsg", color = Color(0xFFF87171), fontSize = 15.sp)
                         Spacer(Modifier.height(12.dp))
-                        HybridPillButton(
+                        CinemaActionButton(
                             text = "Retry Connection",
                             isPrimary = true,
                             onClick = { loadUrl(currentUrl, pushStack = false) }
@@ -374,7 +394,7 @@ fun BrowseScreen(
                                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
                                 ) {
                                     Text("Continue Watching", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                    HybridPillButton(
+                                    CinemaActionButton(
                                         text = "Clear History",
                                         onClick = {
                                             repo.clearHistory()
