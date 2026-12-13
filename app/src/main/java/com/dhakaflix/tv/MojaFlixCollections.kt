@@ -2,8 +2,13 @@ package com.dhakaflix.tv
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import org.jsoup.Jsoup
 import java.time.LocalDate
 import java.util.Random
+import java.util.concurrent.TimeUnit
 
 data class FranchiseCollectionItem(
     val id: String,
@@ -11,11 +16,89 @@ data class FranchiseCollectionItem(
     val items: List<MediaEntry>
 )
 
+private const val IMDB_TRENDING_LIST_URL = "https://www.imdb.com/list/ls528440169/"
+
+private val imdbHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+}
+
+private var cachedImdbListDay: Long = -1L
+private var cachedImdbTitles: List<String> = emptyList()
+
 private fun normTitle(s: String): String =
     s.lowercase()
         .replace(Regex("[^a-z0-9 ]"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
+
+private fun fetchImdbListTitles(listUrl: String = IMDB_TRENDING_LIST_URL): List<String> {
+    val today = LocalDate.now().toEpochDay()
+    if (cachedImdbListDay == today && cachedImdbTitles.isNotEmpty()) {
+        return cachedImdbTitles
+    }
+
+    val extracted = runCatching {
+        val req = Request.Builder()
+            .url(listUrl)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            )
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+
+        val html = imdbHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching emptyList<String>()
+            resp.body?.string().orEmpty()
+        }
+        if (html.isBlank()) return@runCatching emptyList<String>()
+
+        val doc = Jsoup.parse(html)
+        val titles = mutableListOf<String>()
+
+        // 1. Parse structured JSON-LD list items
+        for (script in doc.select("script[type=application/ld+json]")) {
+            val rawJson = script.data().trim()
+            if (!rawJson.contains("itemListElement")) continue
+            runCatching {
+                val root = JSONObject(rawJson)
+                val listArr = root.optJSONObject("about")?.optJSONArray("itemListElement")
+                    ?: root.optJSONArray("itemListElement")
+                if (listArr != null) {
+                    for (i in 0 until listArr.length()) {
+                        val itemObj = listArr.optJSONObject(i)?.optJSONObject("item") ?: continue
+                        val name = itemObj.optString("name").trim()
+                        if (name.isNotEmpty()) titles.add(name)
+                    }
+                }
+            }
+            if (titles.isNotEmpty()) break
+        }
+
+        // 2. Fallback to visible IMDb title headings
+        if (titles.isEmpty()) {
+            for (el in doc.select("h3.ipc-title__text")) {
+                val cleaned = el.text().replace(Regex("^\\d+\\.\\s*"), "").trim()
+                if (cleaned.isNotEmpty() && !cleaned.equals("More to explore", ignoreCase = true)) {
+                    titles.add(cleaned)
+                }
+            }
+        }
+
+        titles.distinct()
+    }.getOrDefault(emptyList())
+
+    if (extracted.isNotEmpty()) {
+        cachedImdbListDay = today
+        cachedImdbTitles = extracted
+    }
+    return extracted
+}
 
 fun buildFranchiseCollectionCards(catalog: List<MediaEntry>): List<FranchiseCollectionItem> {
     val specs: List<Triple<String, String, List<String>>> = listOf(
@@ -122,8 +205,9 @@ suspend fun loadMojaDynamicHome(
             }
         }
 
-        // Top 10 Trending strictly from 2026 global box-office / trending titles
-        val global2026Order = listOf(
+        // Live IMDb list extraction (https://www.imdb.com/list/ls528440169/) with safe fallback
+        val imdbTitles = fetchImdbListTitles()
+        val fallback2026Order = listOf(
             "spider man brand new day",
             "the odyssey",
             "toy story 5",
@@ -139,9 +223,17 @@ suspend fun loadMojaDynamicHome(
             "backrooms",
             "hoppers"
         )
+        val trendingKeys = if (imdbTitles.isNotEmpty()) {
+            imdbTitles.map { normTitle(it) }.filter { it.length >= 2 }
+        } else {
+            fallback2026Order
+        }
+
         val strictly2026Catalog = collected.filter { it.year == "2026" }.distinctBy { it.url }
-        val ranked2026 = global2026Order.mapNotNull { key ->
+        val rankedFromImdb = trendingKeys.mapNotNull { key ->
             strictly2026Catalog.firstOrNull {
+                normTitle(it.title).contains(key) || normTitle(it.searchTitle).contains(key)
+            } ?: collected.firstOrNull {
                 normTitle(it.title).contains(key) || normTitle(it.searchTitle).contains(key)
             }
         }.distinctBy { it.url }
@@ -149,7 +241,8 @@ suspend fun loadMojaDynamicHome(
         val recentFallback = collected
             .filterNot { it.isNav }
             .sortedByDescending { it.year?.toIntOrNull() ?: 0 }
-        val top10Trending2026 = (ranked2026 + strictly2026Catalog + recentFallback)
+
+        val top10Trending2026 = (rankedFromImdb + strictly2026Catalog + recentFallback)
             .distinctBy { it.url }
             .take(10)
 
