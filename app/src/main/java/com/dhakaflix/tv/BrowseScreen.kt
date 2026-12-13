@@ -313,7 +313,7 @@ fun BrowseScreen(
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                 }
                 Text(
-                    text = "CINEFLUX",
+                    text = "MOJAFLIXTIME",
                     color = Color.White,
                     fontSize = if (isTelevision) 23.sp else 19.sp,
                     fontWeight = FontWeight.Black,
@@ -480,7 +480,7 @@ fun BrowseScreen(
                 Spacer(Modifier.height(10.dp))
                 if (watchlist.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Tap ♡ on any poster card to build your CINEFLUX Watchlist.", color = Color.Gray)
+                        Text("Tap ♡ on any poster card to build your MOJAFLIXTIME Watchlist.", color = Color.Gray)
                     }
                 } else {
                     MediaGrid(
@@ -599,7 +599,7 @@ private fun HeroSpotlightCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "FEATURED ON CINEFLUX",
+                    text = "FEATURED ON MOJAFLIXTIME",
                     color = Color(0xFFE50914),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,

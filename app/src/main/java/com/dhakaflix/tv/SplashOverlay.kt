@@ -162,7 +162,7 @@ fun SplashOverlay(onFinished: () -> Unit) {
                 }
 
                 Text(
-                    text = "CINEFLUX",
+                    text = "MOJAFLIXTIME",
                     color = Color(0xFFE50914),
                     fontSize = 42.sp,
                     fontWeight = FontWeight.Black,
