@@ -35,6 +35,13 @@ data class MediaEntry(
     val durationMs: Long = 0L
 )
 
+data class CuratedShelf(
+    val id: String,
+    val title: String,
+    val isTopTen: Boolean = false,
+    val items: List<MediaEntry>
+)
+
 data class DirectoryResult(
     val currentUrl: String,
     val folders: List<MediaEntry>,
@@ -457,4 +464,126 @@ class DhakaFlixRepository(context: Context) {
             )
         }
     }.getOrDefault(emptyList())
+
+    suspend fun loadCuratedHomeShelves(): List<CuratedShelf> = withContext(Dispatchers.IO) {
+        val collected = mutableListOf<MediaEntry>()
+        val seenUrls = HashSet<String>()
+
+        fun addEntries(entries: List<MediaEntry>, tag: String) {
+            for (e in entries) {
+                if (e.isNav) continue
+                if (seenUrls.add(e.url)) {
+                    collected.add(e.copy(categoryName = e.categoryName ?: tag))
+                }
+            }
+        }
+
+        // Sample recent/popular folders across key movie & series libraries
+        val sources = listOf(
+            "English" to "http://172.16.50.7/DHAKA-FLIX-7/English%20Movies/",
+            "English 1080p" to "http://172.16.50.14/DHAKA-FLIX-14/English%20Movies%20%281080p%29/",
+            "IMDB Top 250" to "http://172.16.50.14/DHAKA-FLIX-14/IMDb%20Top-250%20Movies/",
+            "Hindi" to "http://172.16.50.14/DHAKA-FLIX-14/Hindi%20Movies/",
+            "South Dubbed" to "http://172.16.50.14/DHAKA-FLIX-14/SOUTH%20INDIAN%20MOVIES/Hindi%20Dubbed/",
+            "TV Series" to "http://172.16.50.12/DHAKA-FLIX-12/TV-WEB-Series/"
+        )
+
+        val hindiPool = mutableListOf<MediaEntry>()
+        val hollywoodPool = mutableListOf<MediaEntry>()
+        val top250Pool = mutableListOf<MediaEntry>()
+
+        for ((label, baseUrl) in sources) {
+            runCatching {
+                val top = browseDirectory(baseUrl, label)
+                addEntries(top.videos, label)
+
+                if (label == "IMDB Top 250") {
+                    top250Pool.addAll(top.folders.filter { !it.isNav }.take(12))
+                    addEntries(top250Pool, label)
+                }
+
+                // Dive into newest year/sub-folders first for "Recently Added" & shelf variety
+                val subFolders = top.folders
+                    .filter { !it.isNav || it.rawName.contains(Regex("2026|2025|2024|2023|Trending|Popular|Latest", RegexOption.IGNORE_CASE)) }
+                    .sortedByDescending { it.rawName }
+                    .take(3)
+
+                for (sf in subFolders) {
+                    runCatching {
+                        val nested = browseDirectory(sf.url, label)
+                        val candidates = (nested.folders.filter { !it.isNav } + nested.videos).take(10)
+                        addEntries(candidates, label)
+                        when {
+                            label.contains("Hindi", true) || label.contains("South", true) -> hindiPool.addAll(candidates)
+                            label.contains("English", true) -> hollywoodPool.addAll(candidates)
+                        }
+                    }
+                }
+            }
+        }
+
+        val recentlyAdded = collected
+            .sortedWith(
+                compareByDescending<MediaEntry> { it.year?.toIntOrNull() ?: 0 }
+                    .thenByDescending { it.rawName.lowercase() }
+            )
+            .take(18)
+
+        val trendingTop10 = (if (top250Pool.isNotEmpty()) top250Pool else recentlyAdded)
+            .distinctBy { it.url }
+            .take(10)
+
+        fun matchGenre(keywords: List<String>, fallbackPool: List<MediaEntry>): List<MediaEntry> {
+            val matched = collected.filter { item ->
+                val hay = "${item.title} ${item.rawName}".lowercase()
+                keywords.any { kw -> hay.contains(kw) }
+            }.distinctBy { it.url }
+            return if (matched.size >= 4) matched.take(16)
+            else (matched + fallbackPool.filterNot { f -> matched.any { it.url == f.url } }).distinctBy { it.url }.take(14)
+        }
+
+        val shelves = mutableListOf<CuratedShelf>()
+        if (trendingTop10.isNotEmpty()) {
+            shelves.add(CuratedShelf("trending", "Top 10 Trending", isTopTen = true, items = trendingTop10))
+        }
+        if (recentlyAdded.isNotEmpty()) {
+            shelves.add(CuratedShelf("recent", "Recently Added", items = recentlyAdded))
+        }
+        if (hollywoodPool.isNotEmpty()) {
+            shelves.add(CuratedShelf("hollywood", "Hollywood Spotlight", items = hollywoodPool.distinctBy { it.url }.take(16)))
+        }
+        if (hindiPool.isNotEmpty()) {
+            shelves.add(CuratedShelf("bollywood", "Bollywood & Indian Cinema", items = hindiPool.distinctBy { it.url }.take(16)))
+        }
+        shelves.add(
+            CuratedShelf(
+                "action",
+                "Action & Adrenaline",
+                items = matchGenre(listOf("action", "war", "mission", "john wick", "fast", "avengers", "fight", "raid", "commando", "kgf", "salaar", "jawan", "pathaan"), hollywoodPool + hindiPool)
+            )
+        )
+        shelves.add(
+            CuratedShelf(
+                "horror",
+                "Horror & Supernatural",
+                items = matchGenre(listOf("horror", "conjuring", "evil", "ghost", "demon", "haunted", "nun", "scream", "alien", "zombie", "stree", "bhool"), recentlyAdded)
+            )
+        )
+        shelves.add(
+            CuratedShelf(
+                "comedy",
+                "Comedy Picks",
+                items = matchGenre(listOf("comedy", "funny", "laugh", "hangover", "deadpool", "hera pheri", "golmaal", "housefull"), recentlyAdded)
+            )
+        )
+        shelves.add(
+            CuratedShelf(
+                "thriller",
+                "Crime & Thriller",
+                items = matchGenre(listOf("thriller", "crime", "mystery", "dark", "batman", "joker", "sherlock", "vikram", "drishyam", "animal"), recentlyAdded)
+            )
+        )
+
+        shelves.filter { it.items.isNotEmpty() }
+    }
 }

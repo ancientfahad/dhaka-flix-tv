@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
         val repo = DhakaFlixRepository(applicationContext)
 
         setContent {
+            var showSplash by remember { mutableStateOf(true) }
             var session by remember { mutableStateOf<ActivePlaybackSession?>(null) }
 
             LaunchedEffect(session, isTelevision) {
@@ -38,25 +39,29 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val active = session
-            if (active != null) {
-                PlaybackScreen(
-                    initialVideo = active.video,
-                    playlist = active.playlist,
-                    initialIndex = active.index,
-                    externalSubs = active.subs,
-                    isTelevision = isTelevision,
-                    repo = repo,
-                    onClose = { session = null }
-                )
+            if (showSplash) {
+                SplashOverlay(onFinished = { showSplash = false })
             } else {
-                BrowseScreen(
-                    repo = repo,
-                    isTelevision = isTelevision,
-                    onPlayVideo = { vid, list, idx, subs ->
-                        session = ActivePlaybackSession(vid, list, idx, subs)
-                    }
-                )
+                val active = session
+                if (active != null) {
+                    PlaybackScreen(
+                        initialVideo = active.video,
+                        playlist = active.playlist,
+                        initialIndex = active.index,
+                        externalSubs = active.subs,
+                        isTelevision = isTelevision,
+                        repo = repo,
+                        onClose = { session = null }
+                    )
+                } else {
+                    BrowseScreen(
+                        repo = repo,
+                        isTelevision = isTelevision,
+                        onPlayVideo = { vid, list, idx, subs ->
+                            session = ActivePlaybackSession(vid, list, idx, subs)
+                        }
+                    )
+                }
             }
         }
     }

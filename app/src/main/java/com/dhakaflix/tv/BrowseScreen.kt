@@ -6,22 +6,26 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
-import android.view.KeyEvent
-import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -33,11 +37,15 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -46,7 +54,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun CinemaActionButton(
     text: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    icon: ImageVector? = null,
     isSelected: Boolean = false,
     isPrimary: Boolean = false,
     modifier: Modifier = Modifier,
@@ -85,21 +93,19 @@ fun CinemaActionButton(
             .onKeyEvent { event ->
                 if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
                     (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
-                     event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ENTER ||
-                     event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                        event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ENTER ||
+                        event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
                 ) {
                     onClick()
                     true
-                } else {
-                    false
-                }
+                } else false
             }
             .focusable()
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 9.dp)
     ) {
         if (icon != null) {
-            androidx.compose.material3.Icon(
+            Icon(
                 imageVector = icon,
                 contentDescription = text,
                 tint = contentColor,
@@ -129,7 +135,8 @@ fun BrowseScreen(
     var urlStack by remember { mutableStateOf(listOf(repo.categories.first().url)) }
     val currentUrl = urlStack.last()
 
-    var viewMode by remember { mutableStateOf("browse") }
+    var viewMode by remember { mutableStateOf("home_curated") } // home_curated | browse | watchlist | search
+    var curatedShelves by remember { mutableStateOf<List<CuratedShelf>>(emptyList()) }
     var dirData by remember { mutableStateOf<DirectoryResult?>(null) }
     var searchResults by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
@@ -144,22 +151,91 @@ fun BrowseScreen(
         watchlist = repo.getWatchlist()
     }
 
-    fun loadUrl(targetUrl: String, pushStack: Boolean = true) {
+    fun openMediaEntry(item: MediaEntry) {
+        if (item.isVideo) {
+            scope.launch {
+                val subs = repo.discoverSubtitlesForVideo(item.url)
+                val saved = history.find { it.url == item.url }?.resumePositionMs ?: 0L
+                onPlayVideo(item.copy(resumePositionMs = saved), listOf(item), 0, subs)
+            }
+        } else {
+            viewMode = "browse"
+            isLoading = true
+            errorMsg = null
+            if (urlStack.lastOrNull() != item.url) {
+                urlStack = urlStack + item.url
+            }
+            scope.launch {
+                runCatching { repo.browseDirectory(item.url) }
+                    .onSuccess { data ->
+                        val nonSubDirs = data.folders.filter { !it.rawName.matches(Regex("^(subs?|subtitles?)$", RegexOption.IGNORE_CASE)) }
+                        if (data.videos.size == 1 && nonSubDirs.isEmpty()) {
+                            val vid = data.videos.first()
+                            val savedPos = history.find { it.url == vid.url }?.resumePositionMs ?: 0L
+                            val allSubs = repo.discoverSubtitlesForVideo(vid.url)
+                            urlStack = urlStack.dropLast(1).ifEmpty { listOf(item.url) }
+                            isLoading = false
+                            onPlayVideo(vid.copy(resumePositionMs = savedPos), data.videos, 0, allSubs)
+                        } else {
+                            dirData = data
+                            isLoading = false
+                        }
+                        refreshLists()
+                    }
+                    .onFailure { err ->
+                        errorMsg = err.message ?: "Could not connect to ISP server"
+                        isLoading = false
+                    }
+            }
+        }
+    }
+
+    fun loadCuratedHome() {
+        activeTabId = "home"
+        viewMode = "home_curated"
+        errorMsg = null
+        refreshLists()
+        if (curatedShelves.isNotEmpty()) {
+            isLoading = false
+            return
+        }
+        isLoading = true
+        scope.launch {
+            runCatching { repo.loadCuratedHomeShelves() }
+                .onSuccess { shelves ->
+                    curatedShelves = shelves
+                    isLoading = false
+                }
+                .onFailure { err ->
+                    errorMsg = err.message ?: "Could not load curated home shelves"
+                    isLoading = false
+                }
+        }
+    }
+
+    fun loadCategoryTab(tab: CategoryTab, pushStack: Boolean = false) {
+        if (tab.id == "home") {
+            loadCuratedHome()
+            return
+        }
+        activeTabId = tab.id
         viewMode = "browse"
         isLoading = true
         errorMsg = null
-        if (pushStack && urlStack.lastOrNull() != targetUrl) {
-            urlStack = urlStack + targetUrl
+        if (!pushStack) {
+            urlStack = listOf(tab.url)
+        } else if (urlStack.lastOrNull() != tab.url) {
+            urlStack = urlStack + tab.url
         }
         scope.launch {
-            runCatching { repo.browseDirectory(targetUrl) }
+            runCatching { repo.browseDirectory(tab.url, tab.name) }
                 .onSuccess { data ->
                     val nonSubDirs = data.folders.filter { !it.rawName.matches(Regex("^(subs?|subtitles?)$", RegexOption.IGNORE_CASE)) }
                     if (pushStack && data.videos.size == 1 && nonSubDirs.isEmpty()) {
                         val vid = data.videos.first()
                         val savedPos = history.find { it.url == vid.url }?.resumePositionMs ?: 0L
                         val allSubs = repo.discoverSubtitlesForVideo(vid.url)
-                        urlStack = urlStack.dropLast(1).ifEmpty { listOf(targetUrl) }
+                        urlStack = urlStack.dropLast(1).ifEmpty { listOf(tab.url) }
                         isLoading = false
                         onPlayVideo(vid.copy(resumePositionMs = savedPos), data.videos, 0, allSubs)
                     } else {
@@ -176,55 +252,73 @@ fun BrowseScreen(
     }
 
     fun stepBack() {
-        if (viewMode != "browse") {
-            viewMode = "browse"
-            searchQuery = ""
-        } else if (urlStack.size > 1) {
-            val popped = urlStack.dropLast(1)
-            urlStack = popped
-            loadUrl(popped.last(), pushStack = false)
+        when {
+            viewMode == "watchlist" || viewMode == "search" -> {
+                searchQuery = ""
+                if (activeTabId == "home") loadCuratedHome() else viewMode = "browse"
+            }
+            viewMode == "browse" && urlStack.size > 1 -> {
+                val popped = urlStack.dropLast(1)
+                urlStack = popped
+                isLoading = true
+                errorMsg = null
+                scope.launch {
+                    runCatching { repo.browseDirectory(popped.last()) }
+                        .onSuccess { dirData = it; isLoading = false }
+                        .onFailure { errorMsg = it.message; isLoading = false }
+                }
+            }
+            viewMode == "browse" && activeTabId != "home" -> {
+                loadCuratedHome()
+            }
         }
     }
 
     LaunchedEffect(Unit) {
-        loadUrl(repo.categories.first().url, pushStack = false)
+        loadCuratedHome()
     }
 
-    BackHandler(enabled = urlStack.size > 1 || viewMode != "browse") {
+    BackHandler(enabled = viewMode != "home_curated" || urlStack.size > 1) {
         stepBack()
     }
 
     val horizontalPad = if (isTelevision) 36.dp else 16.dp
-    val verticalPad = if (isTelevision) 22.dp else 14.dp
-    val minCardWidth = if (isTelevision) 155.dp else 135.dp
+    val verticalPad = if (isTelevision) 20.dp else 14.dp
+    val minCardWidth = if (isTelevision) 152.dp else 132.dp
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF111113))
+            .background(Color(0xFF0E0E12))
             .statusBarsPadding()
             .padding(horizontal = horizontalPad, vertical = verticalPad)
     ) {
-        // Brand + Search Header (Responsive for both narrow Phones & wide TVs)
+        // Top Header: CINEFLUX Brand + Search
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (urlStack.size > 1 || viewMode != "browse") {
-                    CinemaActionButton(text = "← Back", onClick = { stepBack() })
+                if (viewMode != "home_curated") {
+                    CinemaActionButton(text = "Back", onClick = { stepBack() })
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(if (isTelevision) 34.dp else 28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFFE50914), Color(0xFF99040C))))
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                 }
                 Text(
-                    text = "DHAKA-FLIX",
-                    color = Color(0xFFE50914),
-                    fontSize = if (isTelevision) 24.sp else 20.sp,
+                    text = "CINEFLUX",
+                    color = Color.White,
+                    fontSize = if (isTelevision) 23.sp else 19.sp,
                     fontWeight = FontWeight.Black,
-                    modifier = Modifier.clickable {
-                        activeTabId = "home"
-                        urlStack = listOf(repo.categories.first().url)
-                        loadUrl(repo.categories.first().url, pushStack = false)
-                    }
+                    letterSpacing = 2.sp,
+                    modifier = Modifier.clickable { loadCuratedHome() }
                 )
             }
 
@@ -239,11 +333,12 @@ fun BrowseScreen(
                             searchResults = repo.searchGlobal(q)
                             isLoading = false
                         }
-                    } else if (q.isEmpty()) {
-                        viewMode = "browse"
+                    } else if (q.isEmpty() && viewMode == "search") {
+                        loadCuratedHome()
                     }
                 },
-                placeholder = { Text("Search movies...", color = Color.Gray, fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.Gray) },
+                placeholder = { Text("Search movies & series...", color = Color.Gray, fontSize = 13.sp) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
@@ -251,39 +346,35 @@ fun BrowseScreen(
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
                     focusedBorderColor = Color(0xFFE50914),
-                    unfocusedBorderColor = Color(0xFF33333C)
+                    unfocusedBorderColor = Color(0xFF2B2B35)
                 ),
                 modifier = Modifier
-                    .widthIn(min = 150.dp, max = 250.dp)
+                    .widthIn(min = 160.dp, max = 260.dp)
                     .height(50.dp)
             )
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // Scrollable Category Pills (Works with Touch Swipe & D-Pad Left/Right)
+        // 17 Dhaka-Flix Library Pills + My List
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             items(repo.categories) { cat ->
-                val isSelected = viewMode == "browse" && activeTabId == cat.id
+                val isSelected = (viewMode == "home_curated" && cat.id == "home") ||
+                    (viewMode == "browse" && activeTabId == cat.id)
                 CinemaActionButton(
                     text = cat.name,
                     isSelected = isSelected,
-                    onClick = {
-                        activeTabId = cat.id
-                        urlStack = listOf(cat.url)
-                        loadUrl(cat.url, pushStack = false)
-                    }
+                    onClick = { loadCategoryTab(cat, pushStack = false) }
                 )
             }
 
             item {
-                val favCount = watchlist.size
-                val label = if (favCount > 0) "♥ My List ($favCount)" else "♥ My List"
+                val favLabel = if (watchlist.isNotEmpty()) "My List (${watchlist.size})" else "My List"
                 CinemaActionButton(
-                    text = label,
+                    text = favLabel,
                     isSelected = viewMode == "watchlist",
                     onClick = {
                         refreshLists()
@@ -298,30 +389,98 @@ fun BrowseScreen(
         when {
             isLoading -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFFE50914))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(color = Color(0xFFE50914))
+                        Text("Curating Dhaka-Flix shelves...", color = Color(0xFFA1A1AA), fontSize = 13.sp)
+                    }
                 }
             }
 
             errorMsg != null -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("ISP Connection Error: $errorMsg", color = Color(0xFFF87171), fontSize = 15.sp)
+                        Text("Connection Error: $errorMsg", color = Color(0xFFF87171), fontSize = 15.sp)
                         Spacer(Modifier.height(12.dp))
                         CinemaActionButton(
-                            text = "Retry Connection",
+                            text = "Retry",
                             isPrimary = true,
-                            onClick = { loadUrl(currentUrl, pushStack = false) }
+                            onClick = {
+                                if (viewMode == "home_curated") {
+                                    curatedShelves = emptyList()
+                                    loadCuratedHome()
+                                } else {
+                                    loadCategoryTab(repo.categories.firstOrNull { it.id == activeTabId } ?: repo.categories.first(), pushStack = true)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            viewMode == "home_curated" -> {
+                val featured = curatedShelves.firstOrNull()?.items?.firstOrNull()
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(22.dp),
+                    contentPadding = PaddingValues(bottom = 36.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (featured != null) {
+                        item {
+                            HeroSpotlightCard(
+                                entry = featured,
+                                repo = repo,
+                                isFav = watchlist.any { it.url == featured.url },
+                                isTelevision = isTelevision,
+                                onPlay = { openMediaEntry(featured) },
+                                onToggleFav = {
+                                    repo.toggleWatchlist(featured)
+                                    refreshLists()
+                                }
+                            )
+                        }
+                    }
+
+                    if (history.isNotEmpty()) {
+                        item {
+                            ShelfRowSection(
+                                title = "Continue Watching",
+                                items = history,
+                                watchlist = watchlist,
+                                cardWidth = minCardWidth,
+                                repo = repo,
+                                onSelect = { openMediaEntry(it) },
+                                onToggleFav = {
+                                    repo.toggleWatchlist(it)
+                                    refreshLists()
+                                }
+                            )
+                        }
+                    }
+
+                    items(curatedShelves, key = { it.id }) { shelf ->
+                        ShelfRowSection(
+                            title = shelf.title,
+                            items = shelf.items,
+                            watchlist = watchlist,
+                            cardWidth = minCardWidth,
+                            isTopTen = shelf.isTopTen,
+                            repo = repo,
+                            onSelect = { openMediaEntry(it) },
+                            onToggleFav = {
+                                repo.toggleWatchlist(it)
+                                refreshLists()
+                            }
                         )
                     }
                 }
             }
 
             viewMode == "watchlist" -> {
-                Text("My Saved Watchlist", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("My Watchlist", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 if (watchlist.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Your Watchlist is empty. Tap ♡ or long-press any movie card to save it!", color = Color.Gray)
+                        Text("Tap ♡ on any poster card to build your CINEFLUX Watchlist.", color = Color.Gray)
                     }
                 } else {
                     MediaGrid(
@@ -329,19 +488,9 @@ fun BrowseScreen(
                         watchlist = watchlist,
                         minCardWidth = minCardWidth,
                         repo = repo,
-                        onSelect = { item ->
-                            if (item.isVideo) {
-                                scope.launch {
-                                    val subs = repo.discoverSubtitlesForVideo(item.url)
-                                    val saved = history.find { it.url == item.url }?.resumePositionMs ?: 0L
-                                    onPlayVideo(item.copy(resumePositionMs = saved), listOf(item), 0, subs)
-                                }
-                            } else {
-                                loadUrl(item.url, pushStack = true)
-                            }
-                        },
-                        onToggleFav = { item ->
-                            repo.toggleWatchlist(item)
+                        onSelect = { openMediaEntry(it) },
+                        onToggleFav = {
+                            repo.toggleWatchlist(it)
                             refreshLists()
                         }
                     )
@@ -349,26 +498,17 @@ fun BrowseScreen(
             }
 
             viewMode == "search" -> {
-                val idxNote = if (repo.isIndexingSearch) " (Scanning folders...)" else ""
-                Text("Global Search Results$idxNote", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                val idxNote = if (repo.isIndexingSearch) " (Indexing libraries...)" else ""
+                Text("Search Results$idxNote", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 MediaGrid(
                     items = searchResults,
                     watchlist = watchlist,
                     minCardWidth = minCardWidth,
                     repo = repo,
-                    onSelect = { item ->
-                        if (item.isVideo) {
-                            scope.launch {
-                                val subs = repo.discoverSubtitlesForVideo(item.url)
-                                onPlayVideo(item, listOf(item), 0, subs)
-                            }
-                        } else {
-                            loadUrl(item.url, pushStack = true)
-                        }
-                    },
-                    onToggleFav = { item ->
-                        repo.toggleWatchlist(item)
+                    onSelect = { openMediaEntry(it) },
+                    onToggleFav = {
+                        repo.toggleWatchlist(it)
                         refreshLists()
                     }
                 )
@@ -376,8 +516,6 @@ fun BrowseScreen(
 
             else -> {
                 val data = dirData ?: return@Column
-                val isRootCategory = repo.categories.any { it.url == data.currentUrl }
-
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = minCardWidth),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -385,93 +523,148 @@ fun BrowseScreen(
                     contentPadding = PaddingValues(bottom = 32.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    if (isRootCategory && history.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                                ) {
-                                    Text("Continue Watching", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                    CinemaActionButton(
-                                        text = "Clear History",
-                                        onClick = {
-                                            repo.clearHistory()
-                                            refreshLists()
-                                        }
-                                    )
-                                }
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                    items(history, key = { "hist_${it.url}" }) { h ->
-                                        PosterCard(
-                                            entry = h,
-                                            repo = repo,
-                                            isFav = watchlist.any { it.url == h.url },
-                                            modifier = Modifier.width(minCardWidth),
-                                            onClick = {
-                                                scope.launch {
-                                                    val subs = repo.discoverSubtitlesForVideo(h.url)
-                                                    onPlayVideo(h, listOf(h), 0, subs)
-                                                }
-                                            },
-                                            onToggleFav = {
-                                                repo.toggleWatchlist(h)
-                                                refreshLists()
-                                            }
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(8.dp))
+                    items(data.videos.size) { idx ->
+                        val vid = data.videos[idx].copy(posterUrl = data.localPoster)
+                        val savedPos = history.find { it.url == vid.url }?.resumePositionMs ?: 0L
+                        PosterCard(
+                            entry = vid.copy(resumePositionMs = savedPos),
+                            repo = repo,
+                            isFav = watchlist.any { it.url == vid.url },
+                            onClick = { openMediaEntry(vid.copy(resumePositionMs = savedPos)) },
+                            onToggleFav = {
+                                repo.toggleWatchlist(vid)
+                                refreshLists()
                             }
-                        }
+                        )
                     }
-
-                    if (data.videos.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Text("Playable Movies & Episodes", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        }
-                        items(data.videos.size) { idx ->
-                            val vid = data.videos[idx].copy(posterUrl = data.localPoster)
-                            val savedPos = history.find { it.url == vid.url }?.resumePositionMs ?: 0L
-                            PosterCard(
-                                entry = vid.copy(resumePositionMs = savedPos),
-                                repo = repo,
-                                isFav = watchlist.any { it.url == vid.url },
-                                onClick = {
-                                    scope.launch {
-                                        val subs = repo.discoverSubtitlesForVideo(vid.url)
-                                        onPlayVideo(vid.copy(resumePositionMs = savedPos), data.videos, idx, subs)
-                                    }
-                                },
-                                onToggleFav = {
-                                    repo.toggleWatchlist(vid)
+                    items(data.folders, key = { it.url }) { folder ->
+                        PosterCard(
+                            entry = folder,
+                            repo = repo,
+                            isFav = watchlist.any { it.url == folder.url },
+                            onClick = { openMediaEntry(folder) },
+                            onToggleFav = {
+                                if (!folder.isNav) {
+                                    repo.toggleWatchlist(folder)
                                     refreshLists()
                                 }
-                            )
-                        }
-                    }
-
-                    if (data.folders.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            Text("Movies, Series & Directories", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        }
-                        items(data.folders, key = { it.url }) { folder ->
-                            PosterCard(
-                                entry = folder,
-                                repo = repo,
-                                isFav = watchlist.any { it.url == folder.url },
-                                onClick = { loadUrl(folder.url, pushStack = true) },
-                                onToggleFav = {
-                                    if (!folder.isNav) {
-                                        repo.toggleWatchlist(folder)
-                                        refreshLists()
-                                    }
-                                }
-                            )
-                        }
+                            }
+                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroSpotlightCard(
+    entry: MediaEntry,
+    repo: DhakaFlixRepository,
+    isFav: Boolean,
+    isTelevision: Boolean,
+    onPlay: () -> Unit,
+    onToggleFav: () -> Unit
+) {
+    var poster by remember(entry.url) { mutableStateOf(entry.posterUrl) }
+    LaunchedEffect(entry.url) {
+        if (poster == null) poster = repo.fetchPosterUrl(entry.searchTitle, entry.year)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (isTelevision) 240.dp else 185.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Brush.horizontalGradient(listOf(Color(0xFF1D1014), Color(0xFF14141B))))
+            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
+            .padding(20.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (!poster.isNullOrEmpty()) {
+                AsyncImage(
+                    model = poster,
+                    contentDescription = entry.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(0.68f)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "FEATURED ON CINEFLUX",
+                    color = Color(0xFFE50914),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.5.sp
+                )
+                Text(
+                    text = entry.title,
+                    color = Color.White,
+                    fontSize = if (isTelevision) 24.sp else 19.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val meta = listOfNotNull(entry.categoryName, entry.year, entry.resolution).joinToString(" • ")
+                if (meta.isNotEmpty()) {
+                    Text(text = meta, color = Color(0xFFB4B4BE), fontSize = 12.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    CinemaActionButton(
+                        text = "Watch Now",
+                        icon = Icons.Rounded.PlayArrow,
+                        isPrimary = true,
+                        onClick = onPlay
+                    )
+                    CinemaActionButton(
+                        text = if (isFav) "In My List" else "My List",
+                        icon = if (isFav) Icons.Rounded.Check else Icons.Rounded.BookmarkAdd,
+                        isSelected = isFav,
+                        onClick = onToggleFav
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShelfRowSection(
+    title: String,
+    items: List<MediaEntry>,
+    watchlist: List<MediaEntry>,
+    cardWidth: Dp,
+    repo: DhakaFlixRepository,
+    isTopTen: Boolean = false,
+    onSelect: (MediaEntry) -> Unit,
+    onToggleFav: (MediaEntry) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            itemsIndexed(items, key = { idx, it -> "${title}_${idx}_${it.url}" }) { idx, item ->
+                PosterCard(
+                    entry = item,
+                    repo = repo,
+                    isFav = watchlist.any { it.url == item.url },
+                    rankNumber = if (isTopTen) idx + 1 else null,
+                    modifier = Modifier.width(cardWidth),
+                    onClick = { onSelect(item) },
+                    onToggleFav = { onToggleFav(item) }
+                )
             }
         }
     }
@@ -481,7 +674,7 @@ fun BrowseScreen(
 private fun MediaGrid(
     items: List<MediaEntry>,
     watchlist: List<MediaEntry>,
-    minCardWidth: androidx.compose.ui.unit.Dp,
+    minCardWidth: Dp,
     repo: DhakaFlixRepository,
     onSelect: (MediaEntry) -> Unit,
     onToggleFav: (MediaEntry) -> Unit
@@ -510,6 +703,7 @@ fun PosterCard(
     entry: MediaEntry,
     repo: DhakaFlixRepository,
     isFav: Boolean,
+    rankNumber: Int? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onToggleFav: () -> Unit
@@ -556,8 +750,20 @@ fun PosterCard(
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA0D0D10), Color(0xF509090B))))
         )
 
-        // Top-Left Touch-Friendly Favorite Heart Button (for Phones!)
-        if (!entry.isNav) {
+        if (rankNumber != null) {
+            Text(
+                text = "#$rankNumber",
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Black,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFFE50914))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            )
+        } else if (!entry.isNav) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -577,7 +783,6 @@ fun PosterCard(
             }
         }
 
-        // Top-Right Resolution Badge
         entry.resolution?.let { res ->
             Text(
                 text = res,
