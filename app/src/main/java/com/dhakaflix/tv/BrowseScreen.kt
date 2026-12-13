@@ -1,8 +1,12 @@
 package com.dhakaflix.tv
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -10,16 +14,20 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -29,20 +37,53 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Border
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
-import androidx.tv.material3.ExperimentalTvMaterial3Api
-import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun HybridPillButton(
+    text: String,
+    isSelected: Boolean = false,
+    isPrimary: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val bgColor = when {
+        isFocused -> Color.White
+        isSelected || isPrimary -> Color(0xFFE50914)
+        else -> Color(0xFF25252D)
+    }
+    val txtColor = if (isFocused) Color.Black else Color.White
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(999.dp))
+            .background(bgColor)
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = if (isFocused) Color(0xFFE50914) else Color(0x26FFFFFF),
+                shape = RoundedCornerShape(999.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp)
+    ) {
+        Text(
+            text = text,
+            color = txtColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
 @Composable
 fun BrowseScreen(
     repo: DhakaFlixRepository,
+    isTelevision: Boolean,
     onPlayVideo: (video: MediaEntry, playlist: List<MediaEntry>, index: Int, subs: List<SubtitleFile>) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -98,13 +139,10 @@ fun BrowseScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        loadUrl(repo.categories.first().url, pushStack = false)
-    }
-
-    BackHandler(enabled = urlStack.size > 1 || viewMode != "browse") {
+    fun stepBack() {
         if (viewMode != "browse") {
             viewMode = "browse"
+            searchQuery = ""
         } else if (urlStack.size > 1) {
             val popped = urlStack.dropLast(1)
             urlStack = popped
@@ -112,65 +150,46 @@ fun BrowseScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        loadUrl(repo.categories.first().url, pushStack = false)
+    }
+
+    BackHandler(enabled = urlStack.size > 1 || viewMode != "browse") {
+        stepBack()
+    }
+
+    val horizontalPad = if (isTelevision) 36.dp else 16.dp
+    val verticalPad = if (isTelevision) 22.dp else 14.dp
+    val minCardWidth = if (isTelevision) 155.dp else 135.dp
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF111113))
-            .padding(horizontal = 36.dp, vertical = 22.dp)
+            .statusBarsPadding()
+            .padding(horizontal = horizontalPad, vertical = verticalPad)
     ) {
+        // Brand + Search Header (Responsive for both narrow Phones & wide TVs)
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = "DHAKA-FLIX",
-                color = Color(0xFFE50914),
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Black,
-                modifier = Modifier.padding(end = 12.dp)
-            )
-
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                items(repo.categories) { cat ->
-                    val isSelected = viewMode == "browse" && activeTabId == cat.id
-                    Button(
-                        onClick = {
-                            activeTabId = cat.id
-                            urlStack = listOf(cat.url)
-                            loadUrl(cat.url, pushStack = false)
-                        },
-                        colors = ButtonDefaults.colors(
-                            containerColor = if (isSelected) Color(0xFFE50914) else Color(0xFF232329),
-                            contentColor = Color.White,
-                            focusedContainerColor = Color.White,
-                            focusedContentColor = Color.Black
-                        )
-                    ) {
-                        Text(cat.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (urlStack.size > 1 || viewMode != "browse") {
+                    HybridPillButton(text = "← Back", onClick = { stepBack() })
                 }
-
-                item {
-                    val isSelected = viewMode == "watchlist"
-                    Button(
-                        onClick = {
-                            refreshLists()
-                            viewMode = "watchlist"
-                        },
-                        colors = ButtonDefaults.colors(
-                            containerColor = if (isSelected) Color(0xFFE50914) else Color(0xFF232329),
-                            contentColor = Color.White,
-                            focusedContainerColor = Color.White,
-                            focusedContentColor = Color.Black
-                        )
-                    ) {
-                        Text("♥ My List", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "DHAKA-FLIX",
+                    color = Color(0xFFE50914),
+                    fontSize = if (isTelevision) 24.sp else 20.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.clickable {
+                        activeTabId = "home"
+                        urlStack = listOf(repo.categories.first().url)
+                        loadUrl(repo.categories.first().url, pushStack = false)
                     }
-                }
+                )
             }
 
             OutlinedTextField(
@@ -188,7 +207,7 @@ fun BrowseScreen(
                         viewMode = "browse"
                     }
                 },
-                placeholder = { androidx.compose.material3.Text("Search all servers...", color = Color.Gray, fontSize = 13.sp) },
+                placeholder = { Text("Search movies...", color = Color.Gray, fontSize = 13.sp) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
@@ -198,8 +217,44 @@ fun BrowseScreen(
                     focusedBorderColor = Color(0xFFE50914),
                     unfocusedBorderColor = Color(0xFF33333C)
                 ),
-                modifier = Modifier.width(230.dp).height(50.dp)
+                modifier = Modifier
+                    .widthIn(min = 150.dp, max = 250.dp)
+                    .height(50.dp)
             )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Scrollable Category Pills (Works with Touch Swipe & D-Pad Left/Right)
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(repo.categories) { cat ->
+                val isSelected = viewMode == "browse" && activeTabId == cat.id
+                HybridPillButton(
+                    text = cat.name,
+                    isSelected = isSelected,
+                    onClick = {
+                        activeTabId = cat.id
+                        urlStack = listOf(cat.url)
+                        loadUrl(cat.url, pushStack = false)
+                    }
+                )
+            }
+
+            item {
+                val favCount = watchlist.size
+                val label = if (favCount > 0) "♥ My List ($favCount)" else "♥ My List"
+                HybridPillButton(
+                    text = label,
+                    isSelected = viewMode == "watchlist",
+                    onClick = {
+                        refreshLists()
+                        viewMode = "watchlist"
+                    }
+                )
+            }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -214,25 +269,29 @@ fun BrowseScreen(
             errorMsg != null -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("ISP Connection Error: $errorMsg", color = Color(0xFFF87171), fontSize = 16.sp)
+                        Text("ISP Connection Error: $errorMsg", color = Color(0xFFF87171), fontSize = 15.sp)
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = { loadUrl(currentUrl, pushStack = false) }) {
-                            Text("Retry")
-                        }
+                        HybridPillButton(
+                            text = "Retry Connection",
+                            isPrimary = true,
+                            onClick = { loadUrl(currentUrl, pushStack = false) }
+                        )
                     }
                 }
             }
 
             viewMode == "watchlist" -> {
-                Text("My Saved Watchlist • Long-press OK on any card to add/remove", color = Color.LightGray, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
+                Text("My Saved Watchlist", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
                 if (watchlist.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Your Watchlist is empty. Long-press OK/Select on any movie card to save it!", color = Color.Gray)
+                        Text("Your Watchlist is empty. Tap ♡ or long-press any movie card to save it!", color = Color.Gray)
                     }
                 } else {
                     MediaGrid(
                         items = watchlist,
+                        watchlist = watchlist,
+                        minCardWidth = minCardWidth,
                         repo = repo,
                         onSelect = { item ->
                             if (item.isVideo) {
@@ -245,7 +304,7 @@ fun BrowseScreen(
                                 loadUrl(item.url, pushStack = true)
                             }
                         },
-                        onLongClick = { item ->
+                        onToggleFav = { item ->
                             repo.toggleWatchlist(item)
                             refreshLists()
                         }
@@ -255,10 +314,12 @@ fun BrowseScreen(
 
             viewMode == "search" -> {
                 val idxNote = if (repo.isIndexingSearch) " (Scanning folders...)" else ""
-                Text("Global Search Results$idxNote", color = Color.LightGray, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
+                Text("Global Search Results$idxNote", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
                 MediaGrid(
                     items = searchResults,
+                    watchlist = watchlist,
+                    minCardWidth = minCardWidth,
                     repo = repo,
                     onSelect = { item ->
                         if (item.isVideo) {
@@ -270,7 +331,7 @@ fun BrowseScreen(
                             loadUrl(item.url, pushStack = true)
                         }
                     },
-                    onLongClick = { item ->
+                    onToggleFav = { item ->
                         repo.toggleWatchlist(item)
                         refreshLists()
                     }
@@ -282,9 +343,9 @@ fun BrowseScreen(
                 val isRootCategory = repo.categories.any { it.url == data.currentUrl }
 
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 155.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    columns = GridCells.Adaptive(minSize = minCardWidth),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                     contentPadding = PaddingValues(bottom = 32.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -297,15 +358,13 @@ fun BrowseScreen(
                                     modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
                                 ) {
                                     Text("Continue Watching", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                                    Button(
+                                    HybridPillButton(
+                                        text = "Clear History",
                                         onClick = {
                                             repo.clearHistory()
                                             refreshLists()
-                                        },
-                                        colors = ButtonDefaults.colors(containerColor = Color(0xFF27272F), contentColor = Color.LightGray)
-                                    ) {
-                                        Text("Clear History", fontSize = 12.sp)
-                                    }
+                                        }
+                                    )
                                 }
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                     items(history, key = { "hist_${it.url}" }) { h ->
@@ -313,21 +372,21 @@ fun BrowseScreen(
                                             entry = h,
                                             repo = repo,
                                             isFav = watchlist.any { it.url == h.url },
-                                            modifier = Modifier.width(155.dp),
+                                            modifier = Modifier.width(minCardWidth),
                                             onClick = {
                                                 scope.launch {
                                                     val subs = repo.discoverSubtitlesForVideo(h.url)
                                                     onPlayVideo(h, listOf(h), 0, subs)
                                                 }
                                             },
-                                            onLongClick = {
+                                            onToggleFav = {
                                                 repo.toggleWatchlist(h)
                                                 refreshLists()
                                             }
                                         )
                                     }
                                 }
-                                Spacer(Modifier.height(10.dp))
+                                Spacer(Modifier.height(8.dp))
                             }
                         }
                     }
@@ -349,7 +408,7 @@ fun BrowseScreen(
                                         onPlayVideo(vid.copy(resumePositionMs = savedPos), data.videos, idx, subs)
                                     }
                                 },
-                                onLongClick = {
+                                onToggleFav = {
                                     repo.toggleWatchlist(vid)
                                     refreshLists()
                                 }
@@ -359,7 +418,7 @@ fun BrowseScreen(
 
                     if (data.folders.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            Text("Directories & Titles • Long-press OK to save to My List", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                            Text("Movies, Series & Directories", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         }
                         items(data.folders, key = { it.url }) { folder ->
                             PosterCard(
@@ -367,7 +426,7 @@ fun BrowseScreen(
                                 repo = repo,
                                 isFav = watchlist.any { it.url == folder.url },
                                 onClick = { loadUrl(folder.url, pushStack = true) },
-                                onLongClick = {
+                                onToggleFav = {
                                     if (!folder.isNav) {
                                         repo.toggleWatchlist(folder)
                                         refreshLists()
@@ -385,15 +444,16 @@ fun BrowseScreen(
 @Composable
 private fun MediaGrid(
     items: List<MediaEntry>,
+    watchlist: List<MediaEntry>,
+    minCardWidth: androidx.compose.ui.unit.Dp,
     repo: DhakaFlixRepository,
     onSelect: (MediaEntry) -> Unit,
-    onLongClick: (MediaEntry) -> Unit
+    onToggleFav: (MediaEntry) -> Unit
 ) {
-    val watchlist = repo.getWatchlist()
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 155.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        columns = GridCells.Adaptive(minSize = minCardWidth),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         items(items, key = { it.url }) { item ->
@@ -402,13 +462,13 @@ private fun MediaGrid(
                 repo = repo,
                 isFav = watchlist.any { it.url == item.url },
                 onClick = { onSelect(item) },
-                onLongClick = { onLongClick(item) }
+                onToggleFav = { onToggleFav(item) }
             )
         }
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PosterCard(
     entry: MediaEntry,
@@ -416,9 +476,11 @@ fun PosterCard(
     isFav: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onToggleFav: () -> Unit
 ) {
     var poster by remember(entry.url) { mutableStateOf(entry.posterUrl) }
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(targetValue = if (isFocused) 1.07f else 1f, label = "cardZoom")
 
     LaunchedEffect(entry.url) {
         if (poster == null && !entry.isNav) {
@@ -426,85 +488,96 @@ fun PosterCard(
         }
     }
 
-    Card(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        scale = CardDefaults.scale(focusedScale = 1.08f),
-        border = CardDefaults.border(
-            focusedBorder = Border(
-                border = BorderStroke(3.dp, Color(0xFFE50914)),
+    Box(
+        modifier = modifier
+            .aspectRatio(if (entry.isNav) 1.45f else 0.68f)
+            .scale(scale)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(12.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF282832), Color(0xFF16161B))))
+            .border(
+                width = if (isFocused) 3.dp else 1.dp,
+                color = if (isFocused) Color(0xFFE50914) else Color(0x1FFFFFFF),
                 shape = RoundedCornerShape(12.dp)
             )
-        ),
-        shape = CardDefaults.shape(RoundedCornerShape(12.dp)),
-        modifier = modifier.aspectRatio(if (entry.isNav) 1.45f else 0.68f)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { if (!entry.isNav) onToggleFav() }
+            )
     ) {
+        if (!poster.isNullOrEmpty()) {
+            AsyncImage(
+                model = poster,
+                contentDescription = entry.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.linearGradient(listOf(Color(0xFF282832), Color(0xFF16161B))))
-        ) {
-            if (!poster.isNullOrEmpty()) {
-                AsyncImage(
-                    model = poster,
-                    contentDescription = entry.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xAA0D0D10), Color(0xF509090B))))
+        )
 
+        // Top-Left Touch-Friendly Favorite Heart Button (for Phones!)
+        if (!entry.isNav) {
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC0D0D10), Color(0xF509090B))))
-            )
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
+                    .align(Alignment.TopStart)
+                    .padding(7.dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xAA000000))
+                    .clickable(onClick = onToggleFav)
             ) {
-                if (isFav) {
-                    Text(
-                        text = "♥",
-                        color = Color(0xFFE50914),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Black,
-                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xCC000000)).padding(horizontal = 5.dp, vertical = 2.dp)
-                    )
-                }
-                entry.resolution?.let { res ->
-                    Text(
-                        text = res,
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFFE50914)).padding(horizontal = 5.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)) {
                 Text(
-                    text = if (entry.isNav) "📁 ${entry.title}" else entry.title,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    text = if (isFav) "♥" else "♡",
+                    color = if (isFav) Color(0xFFE50914) else Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
                 )
-                val meta = listOfNotNull(entry.year, if (entry.dualAudio) "Dual Audio" else null).joinToString(" • ")
-                if (meta.isNotEmpty()) {
-                    Text(text = meta, color = Color(0xFFB4B4BE), fontSize = 11.sp, maxLines = 1)
-                }
             }
+        }
 
-            if (entry.resumePositionMs > 0 && entry.durationMs > 0) {
-                val pct = (entry.resumePositionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0.04f, 0.98f)
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(4.dp).background(Color(0x55FFFFFF)).align(Alignment.BottomCenter)
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth(pct).fillMaxHeight().background(Color(0xFFE50914)))
-                }
+        // Top-Right Resolution Badge
+        entry.resolution?.let { res ->
+            Text(
+                text = res,
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xFFE50914))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            )
+        }
+
+        Column(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)) {
+            Text(
+                text = if (entry.isNav) "📁 ${entry.title}" else entry.title,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            val meta = listOfNotNull(entry.year, if (entry.dualAudio) "Dual Audio" else null).joinToString(" • ")
+            if (meta.isNotEmpty()) {
+                Text(text = meta, color = Color(0xFFB4B4BE), fontSize = 11.sp, maxLines = 1)
+            }
+        }
+
+        if (entry.resumePositionMs > 0 && entry.durationMs > 0) {
+            val pct = (entry.resumePositionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0.04f, 0.98f)
+            Box(
+                modifier = Modifier.fillMaxWidth().height(4.dp).background(Color(0x55FFFFFF)).align(Alignment.BottomCenter)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth(pct).fillMaxHeight().background(Color(0xFFE50914)))
             }
         }
     }

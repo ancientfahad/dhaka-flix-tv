@@ -8,12 +8,19 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,21 +47,18 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.ExperimentalTvMaterial3Api
-import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 
 data class TrackOption(val label: String, val groupIndex: Int, val trackIndex: Int)
 
-@OptIn(UnstableApi::class, ExperimentalTvMaterial3Api::class)
+@OptIn(UnstableApi::class)
 @Composable
 fun PlaybackScreen(
     initialVideo: MediaEntry,
     playlist: List<MediaEntry>,
     initialIndex: Int,
     externalSubs: List<SubtitleFile>,
+    isTelevision: Boolean,
     repo: DhakaFlixRepository,
     onClose: () -> Unit
 ) {
@@ -69,11 +73,14 @@ fun PlaybackScreen(
     var isBuffering by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(initialVideo.resumePositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPreviewMs by remember { mutableLongStateOf(0L) }
+
     var hudVisible by remember { mutableStateOf(true) }
     var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     var openMenu by remember { mutableStateOf<String?>(null) }
-    var subSizeSp by remember { mutableFloatStateOf(22f) }
+    var subSizeSp by remember { mutableFloatStateOf(if (isTelevision) 24f else 19f) }
     var subColor by remember { mutableStateOf(Color.White) }
 
     var audioTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
@@ -182,12 +189,14 @@ fun PlaybackScreen(
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000)
-            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (!isScrubbing) {
+                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            }
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
             if (isPlaying && positionMs > 5_000L && (positionMs / 1000) % 5L == 0L) {
                 repo.saveProgress(activeEntry, positionMs, durationMs)
             }
-            if (hudVisible && isPlaying && openMenu == null && System.currentTimeMillis() - lastInteraction > 4000L) {
+            if (hudVisible && isPlaying && !isScrubbing && openMenu == null && System.currentTimeMillis() - lastInteraction > 4200L) {
                 hudVisible = false
             }
         }
@@ -199,7 +208,7 @@ fun PlaybackScreen(
                 openMenu = null
                 stageFocus.requestFocus()
             }
-            hudVisible -> hudVisible = false
+            hudVisible && isTelevision -> hudVisible = false
             else -> {
                 repo.saveProgress(activeEntry, exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
                 onClose()
@@ -207,12 +216,25 @@ fun PlaybackScreen(
         }
     }
 
+    val edgePad = if (isTelevision) 38.dp else 18.dp
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(stageFocus)
             .focusable()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                if (openMenu != null) {
+                    openMenu = null
+                } else {
+                    hudVisible = !hudVisible
+                    if (hudVisible) lastInteraction = System.currentTimeMillis()
+                }
+            }
             .onKeyEvent { event ->
                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
                 wakeHud()
@@ -225,10 +247,12 @@ fun PlaybackScreen(
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                        positionMs = exoPlayer.currentPosition
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         exoPlayer.seekTo((exoPlayer.currentPosition + 15_000L).coerceAtMost(durationMs.coerceAtLeast(0L)))
+                        positionMs = exoPlayer.currentPosition
                         true
                     }
                     else -> false
@@ -272,92 +296,156 @@ fun PlaybackScreen(
         }
 
         if (hudVisible || openMenu != null) {
-            Box(
+            // Top Bar
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color(0xDD000000), Color.Transparent)))
-                    .padding(horizontal = 40.dp, vertical = 24.dp)
+                    .padding(horizontal = edgePad, vertical = 18.dp)
                     .align(Alignment.TopCenter)
             ) {
-                Column {
-                    Text(activeEntry.title, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        "◄ / ► Seek 10s-15s   •   OK Play/Pause   •   ▼ Controls & Audio/CC",
-                        color = Color(0xFFB4B4BE),
-                        fontSize = 12.sp
-                    )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(activeEntry.title, color = Color.White, fontSize = if (isTelevision) 20.sp else 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    if (isTelevision) {
+                        Text(
+                            "◄ / ► Seek 10s-15s  •  OK Play/Pause  •  ▼ Audio & Subtitles",
+                            color = Color(0xFFB4B4BE),
+                            fontSize = 12.sp
+                        )
+                    }
                 }
+                HybridPillButton(
+                    text = "✕ Close",
+                    onClick = {
+                        repo.saveProgress(activeEntry, exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+                        onClose()
+                    }
+                )
             }
 
+            // Bottom Scrubber & Touch/D-Pad Controls
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xEE000000))))
-                    .padding(horizontal = 40.dp, vertical = 24.dp)
+                    .padding(horizontal = edgePad, vertical = 16.dp)
                     .align(Alignment.BottomCenter)
             ) {
-                val progress = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                val displayPos = if (isScrubbing) scrubPreviewMs else positionMs
+                val sliderFraction = if (durationMs > 0) (displayPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(formatMs(positionMs), color = Color.White, fontSize = 13.sp)
-                    Box(
-                        modifier = Modifier.weight(1f).padding(horizontal = 14.dp).height(7.dp).clip(RoundedCornerShape(99.dp)).background(Color(0x44FFFFFF))
-                    ) {
-                        Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color(0xFFE50914)))
-                    }
-                    Text(formatMs(durationMs), color = Color.White, fontSize = 13.sp)
+                    Text(formatMs(displayPos), color = Color.White, fontSize = 12.sp)
+                    Slider(
+                        value = sliderFraction,
+                        onValueChange = { frac ->
+                            wakeHud()
+                            isScrubbing = true
+                            scrubPreviewMs = (frac * durationMs).toLong()
+                        },
+                        onValueChangeFinished = {
+                            exoPlayer.seekTo(scrubPreviewMs)
+                            positionMs = scrubPreviewMs
+                            isScrubbing = false
+                        },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFFE50914),
+                            activeTrackColor = Color(0xFFE50914),
+                            inactiveTrackColor = Color(0x44FFFFFF)
+                        ),
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
+                    )
+                    Text(formatMs(durationMs), color = Color.White, fontSize = 12.sp)
                 }
 
-                Spacer(Modifier.height(14.dp))
+                // Horizontally scrollable button bar so narrow phone screens never clip controls
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    HybridPillButton(
+                        text = if (isPlaying) "⏸ Pause" else "▶ Play",
+                        isPrimary = true,
+                        onClick = {
+                            wakeHud()
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        }
+                    )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
-                        colors = ButtonDefaults.colors(containerColor = Color(0xFFE50914), contentColor = Color.White)
-                    ) {
-                        Text(if (isPlaying) "Pause" else "Play", fontWeight = FontWeight.Bold)
-                    }
+                    HybridPillButton(
+                        text = "⏪ 10s",
+                        onClick = {
+                            wakeHud()
+                            exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                            positionMs = exoPlayer.currentPosition
+                        }
+                    )
 
-                    Button(onClick = { openMenu = if (openMenu == "audio") null else "audio" }) {
-                        Text("Audio (${audioTracks.size})")
-                    }
+                    HybridPillButton(
+                        text = "15s ⏩",
+                        onClick = {
+                            wakeHud()
+                            exoPlayer.seekTo((exoPlayer.currentPosition + 15_000L).coerceAtMost(durationMs.coerceAtLeast(0L)))
+                            positionMs = exoPlayer.currentPosition
+                        }
+                    )
 
-                    Button(onClick = { openMenu = if (openMenu == "subs") null else "subs" }) {
-                        Text(if (selectedSubIdx >= 0 && subTracks.isNotEmpty()) "CC: On" else "CC: Off")
-                    }
+                    HybridPillButton(
+                        text = "Audio (${audioTracks.size})",
+                        isSelected = openMenu == "audio",
+                        onClick = {
+                            wakeHud()
+                            openMenu = if (openMenu == "audio") null else "audio"
+                        }
+                    )
 
-                    Button(onClick = { openMenu = if (openMenu == "style") null else "style" }) {
-                        Text("CC Size & Color")
-                    }
+                    HybridPillButton(
+                        text = if (selectedSubIdx >= 0 && subTracks.isNotEmpty()) "CC: On" else "CC: Off",
+                        isSelected = openMenu == "subs",
+                        onClick = {
+                            wakeHud()
+                            openMenu = if (openMenu == "subs") null else "subs"
+                        }
+                    )
+
+                    HybridPillButton(
+                        text = "CC Style",
+                        isSelected = openMenu == "style",
+                        onClick = {
+                            wakeHud()
+                            openMenu = if (openMenu == "style") null else "style"
+                        }
+                    )
 
                     if (currentIdx < playlist.size - 1) {
-                        Button(onClick = {
-                            val next = playlist[currentIdx + 1]
-                            currentIdx += 1
-                            activeEntry = next
-                        }) {
-                            Text("Next Episode ⏭")
-                        }
-                    }
-
-                    Button(onClick = {
-                        repo.saveProgress(activeEntry, exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
-                        onClose()
-                    }) {
-                        Text("Exit")
+                        HybridPillButton(
+                            text = "Next Ep ⏭",
+                            onClick = {
+                                val next = playlist[currentIdx + 1]
+                                currentIdx += 1
+                                activeEntry = next
+                            }
+                        )
                     }
                 }
             }
         }
 
+        // Popover Dialog for Audio, Subtitles & Styling
         if (openMenu != null) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 48.dp)
-                    .width(340.dp)
-                    .heightIn(max = 380.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xF21A1A20))
+                    .align(Alignment.Center)
+                    .widthIn(min = 280.dp, max = 360.dp)
+                    .heightIn(max = 320.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xF51A1A22))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
                     .padding(16.dp)
             ) {
                 when (openMenu) {
@@ -365,9 +453,12 @@ fun PlaybackScreen(
                         Column {
                             Text("Select Audio Track", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Spacer(Modifier.height(10.dp))
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(audioTracks) { idx, track ->
-                                    Button(
+                                    HybridPillButton(
+                                        text = track.label,
+                                        isSelected = idx == selectedAudioIdx,
+                                        modifier = Modifier.fillMaxWidth(),
                                         onClick = {
                                             val grp = currentTracksSnapshot.groups[track.groupIndex].mediaTrackGroup
                                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
@@ -377,14 +468,8 @@ fun PlaybackScreen(
                                             selectedAudioIdx = idx
                                             openMenu = null
                                             stageFocus.requestFocus()
-                                        },
-                                        colors = ButtonDefaults.colors(
-                                            containerColor = if (idx == selectedAudioIdx) Color(0xFFE50914) else Color(0xFF2B2B34)
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(track.label, fontSize = 13.sp)
-                                    }
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -394,9 +479,12 @@ fun PlaybackScreen(
                         Column {
                             Text("Select Subtitles", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Spacer(Modifier.height(10.dp))
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 item {
-                                    Button(
+                                    HybridPillButton(
+                                        text = "Off",
+                                        isSelected = selectedSubIdx == -1,
+                                        modifier = Modifier.fillMaxWidth(),
                                         onClick = {
                                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                                 .buildUpon()
@@ -405,17 +493,14 @@ fun PlaybackScreen(
                                             selectedSubIdx = -1
                                             openMenu = null
                                             stageFocus.requestFocus()
-                                        },
-                                        colors = ButtonDefaults.colors(
-                                            containerColor = if (selectedSubIdx == -1) Color(0xFFE50914) else Color(0xFF2B2B34)
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text("Off", fontSize = 13.sp)
-                                    }
+                                        }
+                                    )
                                 }
                                 itemsIndexed(subTracks) { idx, track ->
-                                    Button(
+                                    HybridPillButton(
+                                        text = track.label,
+                                        isSelected = idx == selectedSubIdx,
+                                        modifier = Modifier.fillMaxWidth(),
                                         onClick = {
                                             val grp = currentTracksSnapshot.groups[track.groupIndex].mediaTrackGroup
                                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
@@ -426,51 +511,43 @@ fun PlaybackScreen(
                                             selectedSubIdx = idx
                                             openMenu = null
                                             stageFocus.requestFocus()
-                                        },
-                                        colors = ButtonDefaults.colors(
-                                            containerColor = if (idx == selectedSubIdx) Color(0xFFE50914) else Color(0xFF2B2B34)
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(track.label, fontSize = 13.sp)
-                                    }
+                                        }
+                                    )
                                 }
                             }
                         }
                     }
 
                     "style" -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Subtitle Size & Color", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("S" to 17f, "M" to 22f, "L" to 28f, "XL" to 34f).forEach { (lbl, spVal) ->
-                                    Button(
-                                        onClick = { subSizeSp = spVal },
-                                        colors = ButtonDefaults.colors(
-                                            containerColor = if (subSizeSp == spVal) Color(0xFFE50914) else Color(0xFF2B2B34)
-                                        )
-                                    ) { Text(lbl) }
+                                listOf("S" to 16f, "M" to 21f, "L" to 27f, "XL" to 33f).forEach { (lbl, spVal) ->
+                                    HybridPillButton(
+                                        text = lbl,
+                                        isSelected = subSizeSp == spVal,
+                                        onClick = { subSizeSp = spVal }
+                                    )
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("White" to Color.White, "Yellow" to Color(0xFFFACC15), "Cyan" to Color(0xFF38BDF8)).forEach { (name, col) ->
-                                    Button(
-                                        onClick = { subColor = col },
-                                        colors = ButtonDefaults.colors(
-                                            containerColor = if (subColor == col) Color(0xFFE50914) else Color(0xFF2B2B34)
-                                        )
-                                    ) { Text(name, fontSize = 12.sp) }
+                                    HybridPillButton(
+                                        text = name,
+                                        isSelected = subColor == col,
+                                        onClick = { subColor = col }
+                                    )
                                 }
                             }
-                            Button(
+                            HybridPillButton(
+                                text = "Done",
+                                isPrimary = true,
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     openMenu = null
                                     stageFocus.requestFocus()
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Done")
-                            }
+                                }
+                            )
                         }
                     }
                 }

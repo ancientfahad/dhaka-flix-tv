@@ -1,5 +1,9 @@
 package com.dhakaflix.tv
 
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -18,10 +22,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
+        val isTelevision = uiModeManager.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+
         val repo = DhakaFlixRepository(applicationContext)
 
         setContent {
             var session by remember { mutableStateOf<ActivePlaybackSession?>(null) }
+
+            LaunchedEffect(session, isTelevision) {
+                requestedOrientation = if (isTelevision || session != null) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
 
             val active = session
             if (active != null) {
@@ -30,12 +45,14 @@ class MainActivity : ComponentActivity() {
                     playlist = active.playlist,
                     initialIndex = active.index,
                     externalSubs = active.subs,
+                    isTelevision = isTelevision,
                     repo = repo,
                     onClose = { session = null }
                 )
             } else {
                 BrowseScreen(
                     repo = repo,
+                    isTelevision = isTelevision,
                     onPlayVideo = { vid, list, idx, subs ->
                         session = ActivePlaybackSession(vid, list, idx, subs)
                     }
