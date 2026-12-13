@@ -590,14 +590,14 @@ class DhakaFlixRepository(context: Context) {
 
     private fun parseRowTimestampMs(rowText: String): Long {
         // Match yyyy-MM-dd HH:mm or dd-MMM-yyyy HH:mm in Apache/Nginx autoindex listings
-        val isoMatch = Regex("(\d{4}-\d{2}-\d{2})[T\s]+(\d{2}:\d{2})").find(rowText)
+        val isoMatch = Regex("(\\d{4}-\\d{2}-\\d{2})[T\\s]+(\\d{2}:\\d{2})").find(rowText)
         if (isoMatch != null) {
             runCatching {
                 val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
                 return fmt.parse("${isoMatch.groupValues[1]} ${isoMatch.groupValues[2]}")?.time ?: 0L
             }
         }
-        val dmyMatch = Regex("(\d{2}-[A-Za-z]{3}-\d{4})\s+(\d{2}:\d{2})").find(rowText)
+        val dmyMatch = Regex("(\\d{2}-[A-Za-z]{3}-\\d{4})\\s+(\\d{2}:\\d{2})").find(rowText)
         if (dmyMatch != null) {
             runCatching {
                 val fmt = java.text.SimpleDateFormat("dd-MMM-yyyy HH:mm", java.util.Locale.US)
@@ -830,10 +830,10 @@ class DhakaFlixRepository(context: Context) {
             val orderedMatches = mutableListOf<MediaEntry>()
             val matchedUrls = HashSet<String>()
             for (k in orderedKeys) {
-                val normKey = k.replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\s+"), " ").trim()
+                val normKey = k.replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
                 val hit = collected.firstOrNull { entry ->
                     if (matchedUrls.contains(entry.url)) return@firstOrNull false
-                    val normTitle = entry.title.lowercase().replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\s+"), " ")
+                    val normTitle = entry.title.lowercase().replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ")
                     normTitle.contains(normKey)
                 }
                 if (hit != null) {
