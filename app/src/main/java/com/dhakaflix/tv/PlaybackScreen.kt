@@ -13,22 +13,21 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +39,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -69,6 +70,7 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 import java.util.ArrayList
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 data class TrackOption(val label: String, val groupIndex: Int, val trackIndex: Int)
 
@@ -131,18 +133,19 @@ fun PlaybackScreen(
 
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
+    var isSeekable by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(initialVideo.resumePositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPreviewMs by remember { mutableLongStateOf(0L) }
+    var lastSeekAtMs by remember { mutableLongStateOf(0L) }
 
     var hudVisible by remember { mutableStateOf(true) }
     var stageHasFocus by remember { mutableStateOf(true) }
     var lastInteraction by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Single unified menu: null | "audio" | "cc"
     var openMenu by remember { mutableStateOf<String?>(null) }
-    var ccSection by remember { mutableStateOf("tracks") } // tracks | sync | style
+    var ccSection by remember { mutableStateOf("tracks") }
 
     val subtitleDelayUsRef = remember { AtomicLong(0L) }
     var subtitleDelayMs by remember { mutableLongStateOf(0L) }
@@ -185,26 +188,57 @@ fun PlaybackScreen(
         }
     }
 
-    var lastSeekAtMs by remember { mutableLongStateOf(0L) }
+    fun getEffectiveDurationMs(): Long {
+        val d = exoPlayer.duration
+        return if (d != C.TIME_UNSET && d > 0L) d else durationMs
+    }
 
     fun seekToMs(targetMs: Long) {
         wakeHud()
-        val rawDur = exoPlayer.duration
-        val effectiveDur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else durationMs
-        val clamped = if (effectiveDur > 0L) {
-            targetMs.coerceIn(0L, effectiveDur)
+        val effDur = getEffectiveDurationMs()
+        val clamped = if (effDur > 0L) {
+            targetMs.coerceIn(0L, effDur)
         } else {
             targetMs.coerceAtLeast(0L)
         }
         lastSeekAtMs = System.currentTimeMillis()
         positionMs = clamped
         scrubPreviewMs = clamped
-        exoPlayer.seekTo(clamped)
+
+        if (exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+            exoPlayer.seekTo(clamped)
+        }
     }
 
     fun seekRelative(deltaMs: Long) {
-        val basePos = if (isScrubbing) scrubPreviewMs else exoPlayer.currentPosition.coerceAtLeast(positionMs)
-        seekToMs(basePos + deltaMs)
+        wakeHud()
+        val curPos = if (isScrubbing) {
+            scrubPreviewMs
+        } else {
+            val playerPos = exoPlayer.currentPosition
+            if (playerPos >= 0L) playerPos else positionMs
+        }
+        val effDur = getEffectiveDurationMs()
+        val target = if (effDur > 0L) {
+            (curPos + deltaMs).coerceIn(0L, effDur)
+        } else {
+            (curPos + deltaMs).coerceAtLeast(0L)
+        }
+        lastSeekAtMs = System.currentTimeMillis()
+        positionMs = target
+        scrubPreviewMs = target
+
+        when {
+            deltaMs < 0L && exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_BACK) && effDur <= 0L -> {
+                exoPlayer.seekBack()
+            }
+            deltaMs > 0L && exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_FORWARD) && effDur <= 0L -> {
+                exoPlayer.seekForward()
+            }
+            exoPlayer.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) -> {
+                exoPlayer.seekTo(target)
+            }
+        }
     }
 
     fun applySubtitleTrackSelection(index: Int) {
@@ -232,7 +266,6 @@ fun PlaybackScreen(
         wakeHud()
         subtitleDelayMs = if (reset) 0L else (subtitleDelayMs + deltaMs).coerceIn(-60_000L, 60_000L)
         subtitleDelayUsRef.set(subtitleDelayMs * 1_000L)
-        // Re-apply active text track override so renderer picks up new offset immediately without needing Off -> On
         if (selectedSubIdx >= 0 && selectedSubIdx < subTracks.size) {
             applySubtitleTrackSelection(selectedSubIdx)
         }
@@ -261,6 +294,8 @@ fun PlaybackScreen(
     fun loadMediaIntoPlayer(entry: MediaEntry, subs: List<SubtitleFile>) {
         subtitleDelayMs = 0L
         subtitleDelayUsRef.set(0L)
+        durationMs = 0L
+        isSeekable = true
 
         val subConfigs = subs.mapIndexed { idx, sf ->
             val mime = when {
@@ -311,6 +346,7 @@ fun PlaybackScreen(
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
+                isSeekable = exoPlayer.isCurrentMediaItemSeekable
                 if (state == Player.STATE_READY) {
                     val d = exoPlayer.duration
                     if (d != C.TIME_UNSET && d > 0L) durationMs = d
@@ -324,6 +360,10 @@ fun PlaybackScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 currentTracksSnapshot = tracks
+                isSeekable = exoPlayer.isCurrentMediaItemSeekable
+                val d = exoPlayer.duration
+                if (d != C.TIME_UNSET && d > 0L) durationMs = d
+
                 val aList = mutableListOf<TrackOption>()
                 val sList = mutableListOf<TrackOption>()
                 var anySubSelected = false
@@ -389,7 +429,8 @@ fun PlaybackScreen(
         while (true) {
             delay(500)
             tick++
-            if (!isScrubbing && System.currentTimeMillis() - lastSeekAtMs > 900L) {
+            isSeekable = exoPlayer.isCurrentMediaItemSeekable
+            if (!isScrubbing && System.currentTimeMillis() - lastSeekAtMs > 1200L) {
                 val livePos = exoPlayer.currentPosition
                 if (livePos >= 0L) positionMs = livePos
             }
@@ -401,7 +442,7 @@ fun PlaybackScreen(
                 saveCurrentProgress()
             }
             if (hudVisible && isPlaying && !isScrubbing && openMenu == null &&
-                System.currentTimeMillis() - lastInteraction > 4500L
+                System.currentTimeMillis() - lastInteraction > 5000L
             ) {
                 hudVisible = false
                 if (isTelevision) runCatching { stageFocus.requestFocus() }
@@ -544,16 +585,17 @@ fun PlaybackScreen(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
-                    if (isTelevision) {
-                        Text(
-                            text = if (stageHasFocus)
-                                "◄ / ► Seek 10s/15s  •  OK Play/Pause  •  ▼ Controls"
-                            else
-                                "◄ / ► Select Control  •  OK Confirm  •  ▲ Fullscreen",
-                            color = Color(0xFFD4D4DC),
-                            fontSize = 12.sp
-                        )
+                    val hintText = when {
+                        !isSeekable -> "Stream does not advertise Matroska Cues index — use -10s / +15s"
+                        isTelevision && stageHasFocus -> "◄ / ► Seek 10s/15s  •  OK Play/Pause  •  ▼ Controls"
+                        isTelevision -> "◄ / ► Select Control  •  OK Confirm  •  ▲ Fullscreen"
+                        else -> "Drag or tap timeline to seek"
                     }
+                    Text(
+                        text = hintText,
+                        color = if (!isSeekable) Color(0xFFFBBF24) else Color(0xFFD4D4DC),
+                        fontSize = 12.sp
+                    )
                 }
                 CinemaActionButton(
                     text = "Exit",
@@ -585,11 +627,17 @@ fun PlaybackScreen(
                     }
             ) {
                 val displayPos = if (isScrubbing) scrubPreviewMs else positionMs
-                val sliderFraction = if (durationMs > 0L) (displayPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                val effDur = getEffectiveDurationMs()
+                val sliderFraction = if (effDur > 0L) {
+                    (displayPos.toFloat() / effDur.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
 
+                // Single unified pointerInput handles BOTH tap-to-seek AND horizontal drag scrubbing cleanly
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(formatMs(displayPos), color = Color.White, fontSize = 12.sp)
-                    var barWidthPx by remember { mutableFloatStateOf(1f) }
+
                     var barFocused by remember { mutableStateOf(false) }
 
                     Box(
@@ -597,7 +645,7 @@ fun PlaybackScreen(
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 12.dp)
-                            .height(28.dp)
+                            .height(36.dp)
                             .onFocusChanged { barFocused = it.isFocused }
                             .onKeyEvent { event ->
                                 if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
@@ -614,51 +662,46 @@ fun PlaybackScreen(
                                 }
                             }
                             .focusable()
-                            .pointerInput(durationMs) {
-                                detectTapGestures { offset ->
-                                    val effDur = if (exoPlayer.duration != C.TIME_UNSET && exoPlayer.duration > 0L) exoPlayer.duration else durationMs
-                                    val w = size.width.coerceAtLeast(1).toFloat()
-                                    val frac = (offset.x / w).coerceIn(0f, 1f)
-                                    if (effDur > 0L) {
-                                        seekToMs((frac * effDur).toLong())
-                                    } else {
-                                        seekRelative(if (frac >= 0.5f) 15_000L else -10_000L)
+                            .pointerInput(effDur) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    wakeHud()
+                                    val widthPx = size.width.coerceAtLeast(1).toFloat()
+                                    val durNow = getEffectiveDurationMs()
+
+                                    fun xToMs(x: Float): Long {
+                                        val frac = (x / widthPx).coerceIn(0f, 1f)
+                                        return if (durNow > 0L) (frac * durNow).toLong() else 0L
                                     }
-                                }
-                            }
-                            .pointerInput(durationMs) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = { offset ->
-                                        wakeHud()
-                                        barWidthPx = size.width.coerceAtLeast(1).toFloat()
-                                        val effDur = if (exoPlayer.duration != C.TIME_UNSET && exoPlayer.duration > 0L) exoPlayer.duration else durationMs
-                                        if (effDur > 0L) {
-                                            isScrubbing = true
-                                            val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
-                                            scrubPreviewMs = (frac * effDur).toLong()
-                                        }
-                                    },
-                                    onHorizontalDrag = { change, _ ->
+
+                                    var totalDx = 0f
+                                    if (durNow > 0L) {
+                                        isScrubbing = true
+                                        scrubPreviewMs = xToMs(down.position.x)
+                                    }
+
+                                    val dragged = horizontalDrag(down.id) { change ->
                                         change.consume()
                                         wakeHud()
-                                        val effDur = if (exoPlayer.duration != C.TIME_UNSET && exoPlayer.duration > 0L) exoPlayer.duration else durationMs
-                                        if (effDur > 0L) {
+                                        totalDx += abs(change.position.x - change.previousPosition.x)
+                                        if (durNow > 0L) {
                                             isScrubbing = true
-                                            val frac = (change.position.x / barWidthPx).coerceIn(0f, 1f)
-                                            scrubPreviewMs = (frac * effDur).toLong()
+                                            scrubPreviewMs = xToMs(change.position.x)
                                         }
-                                    },
-                                    onDragEnd = {
-                                        val effDur = if (exoPlayer.duration != C.TIME_UNSET && exoPlayer.duration > 0L) exoPlayer.duration else durationMs
-                                        if (isScrubbing && effDur > 0L) {
-                                            seekToMs(scrubPreviewMs)
-                                        }
-                                        isScrubbing = false
-                                    },
-                                    onDragCancel = {
-                                        isScrubbing = false
                                     }
-                                )
+
+                                    if (durNow > 0L) {
+                                        if (dragged && totalDx > 4f) {
+                                            seekToMs(scrubPreviewMs)
+                                        } else if (!changeConsumedTap(totalDx)) {
+                                            seekToMs(xToMs(down.position.x))
+                                        }
+                                    } else {
+                                        val frac = (down.position.x / widthPx).coerceIn(0f, 1f)
+                                        seekRelative(if (frac >= 0.5f) 15_000L else -10_000L)
+                                    }
+                                    isScrubbing = false
+                                }
                             }
                     ) {
                         Box(
@@ -675,13 +718,25 @@ fun PlaybackScreen(
                                     .background(if (barFocused) Color.White else Color(0xFFE50914))
                             )
                         }
+
+                        // Thumb indicator so pulling/dragging has a clear visual handle
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val thumbOffset = maxWidth * sliderFraction
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = thumbOffset - 8.dp)
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isScrubbing || barFocused) Color.White else Color(0xFFE50914))
+                            )
+                        }
                     }
-                    Text(formatMs(durationMs), color = Color.White, fontSize = 12.sp)
+
+                    Text(formatMs(effDur), color = Color.White, fontSize = 12.sp)
                 }
 
                 if (isTelevision) Spacer(Modifier.height(12.dp))
 
-                // Modern Icon Control Deck (Single unified CC button!)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.horizontalScroll(rememberScrollState())
@@ -747,7 +802,6 @@ fun PlaybackScreen(
             }
         }
 
-        // Unified Popover for Audio & Single CC Menu (Tracks, Sync & Size/Color)
         if (openMenu != null) {
             Box(
                 modifier = Modifier
@@ -909,6 +963,8 @@ fun PlaybackScreen(
         }
     }
 }
+
+private fun changeConsumedTap(totalDx: Float): Boolean = totalDx > 6f
 
 private fun formatMs(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
