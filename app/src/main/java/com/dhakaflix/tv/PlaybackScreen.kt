@@ -296,6 +296,36 @@ fun PlaybackScreen(
         }
     }
 
+    fun openInVlc() {
+        saveCurrentProgress()
+        exoPlayer.playWhenReady = false
+        exoPlayer.pause()
+
+        val uri = android.net.Uri.parse(activeEntry.url)
+        val vlcIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndTypeAndNormalize(uri, "video/*")
+            setPackage("org.videolan.vlc")
+            putExtra("title", activeEntry.title)
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val fallbackIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndTypeAndNormalize(uri, "video/*")
+            putExtra("title", activeEntry.title)
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(vlcIntent)
+        }.recoverCatching {
+            context.startActivity(android.content.Intent.createChooser(fallbackIntent, "Open video with"))
+        }.onFailure {
+            android.widget.Toast.makeText(
+                context,
+                "Install VLC from Play Store / TV store to open externally",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     fun saveCurrentProgress() {
         val dur = exoPlayer.duration.let { if (it == C.TIME_UNSET || it < 0L) 0L else it }
         repo.saveProgress(activeEntry, exoPlayer.currentPosition.coerceAtLeast(0L), dur)
@@ -741,6 +771,12 @@ fun PlaybackScreen(
                         text = "+15s",
                         icon = Icons.Rounded.Forward10,
                         onClick = { seekRelative(15_000L) }
+                    )
+
+                    CinemaActionButton(
+                        text = "VLC",
+                        icon = Icons.Rounded.OpenInNew,
+                        onClick = { openInVlc() }
                     )
 
                     CinemaActionButton(
