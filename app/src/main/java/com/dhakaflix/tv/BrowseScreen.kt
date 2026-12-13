@@ -6,6 +6,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import android.view.KeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -59,7 +62,6 @@ fun HybridPillButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .onFocusChanged { isFocused = it.isFocused }
             .clip(RoundedCornerShape(999.dp))
             .background(bgColor)
             .border(
@@ -67,6 +69,20 @@ fun HybridPillButton(
                 color = if (isFocused) Color(0xFFE50914) else Color(0x26FFFFFF),
                 shape = RoundedCornerShape(999.dp)
             )
+            .onFocusChanged { isFocused = it.isFocused }
+            .onKeyEvent { event ->
+                if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN &&
+                    (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                     event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ENTER ||
+                     event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                ) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
+            .focusable()
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 9.dp)
     ) {
