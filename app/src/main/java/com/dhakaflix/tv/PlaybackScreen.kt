@@ -26,6 +26,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -168,7 +171,7 @@ fun PlaybackScreen(
 
         ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setSeekParameters(SeekParameters.EXACT)
+            .setSeekParameters(SeekParameters.CLOSEST_SYNC)
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(15_000L)
             .build()
@@ -182,17 +185,26 @@ fun PlaybackScreen(
         }
     }
 
-    fun seekRelative(deltaMs: Long) {
+    var lastSeekAtMs by remember { mutableLongStateOf(0L) }
+
+    fun seekToMs(targetMs: Long) {
         wakeHud()
-        val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
         val rawDur = exoPlayer.duration
-        val target = if (rawDur != C.TIME_UNSET && rawDur > 0L) {
-            (cur + deltaMs).coerceIn(0L, rawDur)
+        val effectiveDur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else durationMs
+        val clamped = if (effectiveDur > 0L) {
+            targetMs.coerceIn(0L, effectiveDur)
         } else {
-            (cur + deltaMs).coerceAtLeast(0L)
+            targetMs.coerceAtLeast(0L)
         }
-        exoPlayer.seekTo(target)
-        positionMs = target
+        lastSeekAtMs = System.currentTimeMillis()
+        positionMs = clamped
+        scrubPreviewMs = clamped
+        exoPlayer.seekTo(clamped)
+    }
+
+    fun seekRelative(deltaMs: Long) {
+        val basePos = if (isScrubbing) scrubPreviewMs else exoPlayer.currentPosition.coerceAtLeast(positionMs)
+        seekToMs(basePos + deltaMs)
     }
 
     fun applySubtitleTrackSelection(index: Int) {
@@ -377,8 +389,9 @@ fun PlaybackScreen(
         while (true) {
             delay(500)
             tick++
-            if (!isScrubbing) {
-                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (!isScrubbing && System.currentTimeMillis() - lastSeekAtMs > 900L) {
+                val livePos = exoPlayer.currentPosition
+                if (livePos >= 0L) positionMs = livePos
             }
             val rawDur = exoPlayer.duration
             if (rawDur != C.TIME_UNSET && rawDur > 0L) {
@@ -576,42 +589,92 @@ fun PlaybackScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(formatMs(displayPos), color = Color.White, fontSize = 12.sp)
-                    if (isTelevision) {
+                    var barWidthPx by remember { mutableFloatStateOf(1f) }
+                    var barFocused by remember { mutableStateOf(false) }
+
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp)
+                            .height(28.dp)
+                            .onFocusChanged { barFocused = it.isFocused }
+                            .onKeyEvent { event ->
+                                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
+                                when (event.nativeKeyEvent.keyCode) {
+                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        seekRelative(-10_000L)
+                                        true
+                                    }
+                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        seekRelative(15_000L)
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                            .focusable()
+                            .pointerInput(durationMs) {
+                                detectTapGestures { offset ->
+                                    val effDur = if (exoPlayer.duration != C.TIME_UNSET && exoPlayer.duration > 0L) exoPlayer.duration else durationMs
+                                    val w = size.width.coerceAtLeast(1).toFloat()
+                                    val frac = (offset.x / w).coerceIn(0f, 1f)
+                                    if (effDur > 0L) {
+                                        seekToMs((frac * effDur).toLong())
+                                    } else {
+                                        seekRelative(if (frac >= 0.5f) 15_000L else -10_000L)
+                                    }
+                                }
+                            }
+                            .pointerInput(durationMs) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { offset ->
+                                        wakeHud()
+                                        barWidthPx = size.width.coerceAtLeast(1).toFloat()
+                                        val effDur = if (exoPlayer.duration != C.TIME_UNSET && exoPlayer.duration > 0L) exoPlayer.duration else durationMs
+                                        if (effDur > 0L) {
+                                            isScrubbing = true
+                                            val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                                            scrubPreviewMs = (frac * effDur).toLong()
+                                        }
+                                    },
+                                    onHorizontalDrag = { change, _ ->
+                                        change.consume()
+                                        wakeHud()
+                                        val effDur = if (exoPlayer.duration != C.TIME_UNSET && exoPlayer.duration > 0L) exoPlayer.duration else durationMs
+                                        if (effDur > 0L) {
+                                            isScrubbing = true
+                                            val frac = (change.position.x / barWidthPx).coerceIn(0f, 1f)
+                                            scrubPreviewMs = (frac * effDur).toLong()
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val effDur = if (exoPlayer.duration != C.TIME_UNSET && exoPlayer.duration > 0L) exoPlayer.duration else durationMs
+                                        if (isScrubbing && effDur > 0L) {
+                                            seekToMs(scrubPreviewMs)
+                                        }
+                                        isScrubbing = false
+                                    },
+                                    onDragCancel = {
+                                        isScrubbing = false
+                                    }
+                                )
+                            }
+                    ) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 14.dp)
-                                .height(7.dp)
+                                .fillMaxWidth()
+                                .height(if (barFocused || isScrubbing) 9.dp else 6.dp)
                                 .clip(RoundedCornerShape(99.dp))
-                                .background(Color(0x44FFFFFF))
+                                .background(if (barFocused) Color(0x66FFFFFF) else Color(0x44FFFFFF))
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(sliderFraction)
                                     .fillMaxHeight()
-                                    .background(Color(0xFFE50914))
+                                    .background(if (barFocused) Color.White else Color(0xFFE50914))
                             )
                         }
-                    } else {
-                        Slider(
-                            value = sliderFraction,
-                            onValueChange = { frac ->
-                                wakeHud()
-                                isScrubbing = true
-                                scrubPreviewMs = (frac * durationMs).toLong()
-                            },
-                            onValueChangeFinished = {
-                                exoPlayer.seekTo(scrubPreviewMs)
-                                positionMs = scrubPreviewMs
-                                isScrubbing = false
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color(0xFFE50914),
-                                activeTrackColor = Color(0xFFE50914),
-                                inactiveTrackColor = Color(0x44FFFFFF)
-                            ),
-                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
-                        )
                     }
                     Text(formatMs(durationMs), color = Color.White, fontSize = 12.sp)
                 }
