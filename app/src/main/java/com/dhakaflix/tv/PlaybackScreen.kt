@@ -296,6 +296,11 @@ fun PlaybackScreen(
         }
     }
 
+    fun saveCurrentProgress() {
+        val dur = exoPlayer.duration.let { if (it == androidx.media3.common.C.TIME_UNSET || it < 0L) 0L else it }
+        repo.saveProgress(activeEntry, exoPlayer.currentPosition.coerceAtLeast(0L), dur)
+    }
+
     fun openInVlc() {
         saveCurrentProgress()
         exoPlayer.playWhenReady = false
@@ -324,11 +329,6 @@ fun PlaybackScreen(
                 android.widget.Toast.LENGTH_SHORT
             ).show()
         }
-    }
-
-    fun saveCurrentProgress() {
-        val dur = exoPlayer.duration.let { if (it == C.TIME_UNSET || it < 0L) 0L else it }
-        repo.saveProgress(activeEntry, exoPlayer.currentPosition.coerceAtLeast(0L), dur)
     }
 
     DisposableEffect(lifecycleOwner, exoPlayer) {
