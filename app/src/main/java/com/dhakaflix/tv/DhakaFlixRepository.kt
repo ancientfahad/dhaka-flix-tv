@@ -51,9 +51,20 @@ class DhakaFlixRepository(context: Context) {
         CategoryTab("home", "Home", "http://172.16.50.4/"),
         CategoryTab("eng", "English", "http://172.16.50.7/DHAKA-FLIX-7/English%20Movies/"),
         CategoryTab("eng1080", "English 1080p", "http://172.16.50.14/DHAKA-FLIX-14/English%20Movies%20%281080p%29/"),
+        CategoryTab("imdb250", "IMDB Top 250", "http://172.16.50.14/DHAKA-FLIX-14/IMDb%20Top-250%20Movies/"),
         CategoryTab("hindi", "Hindi", "http://172.16.50.14/DHAKA-FLIX-14/Hindi%20Movies/"),
-        CategoryTab("south", "South Dubbed", "http://172.16.50.14/DHAKA-FLIX-14/SOUTH%20INDIAN%20MOVIES/Hindi%20Dubbed/"),
-        CategoryTab("series", "TV Series", "http://172.16.50.12/DHAKA-FLIX-12/TV-WEB-Series/")
+        CategoryTab("south_dub", "South Dubbed", "http://172.16.50.14/DHAKA-FLIX-14/SOUTH%20INDIAN%20MOVIES/Hindi%20Dubbed/"),
+        CategoryTab("south", "South", "http://172.16.50.14/DHAKA-FLIX-14/SOUTH%20INDIAN%20MOVIES/South%20Movies/"),
+        CategoryTab("foreign", "Foreign", "http://172.16.50.7/DHAKA-FLIX-7/Foreign%20Language%20Movies/"),
+        CategoryTab("kolkata", "Kolkata Bangla", "http://172.16.50.7/DHAKA-FLIX-7/Kolkata%20Bangla%20Movies/"),
+        CategoryTab("satyajit", "Satyajit Ray Films", "http://172.16.50.7/DHAKA-FLIX-7/Kolkata%20Bangla%20Movies/Satyajit%20Ray%20Films/"),
+        CategoryTab("series", "TV Series", "http://172.16.50.12/DHAKA-FLIX-12/TV-WEB-Series/"),
+        CategoryTab("korean", "Korean", "http://172.16.50.14/DHAKA-FLIX-14/KOREAN%20TV%20%26%20WEB%20Series/"),
+        CategoryTab("cartoon", "Cartoon", "http://172.16.50.10/DHAKA-FLIX-10/Anime%20%26%20Cartoon%20TV%20Series/"),
+        CategoryTab("anim", "Animation", "http://172.16.50.14/DHAKA-FLIX-14/Animation%20Movies/"),
+        CategoryTab("anim1080", "Animation 1080p", "http://172.16.50.14/DHAKA-FLIX-14/Animation%20Movies%20%281080p%29/"),
+        CategoryTab("doc", "Documentary", "http://172.16.50.10/DHAKA-FLIX-10/Documentary/"),
+        CategoryTab("awards", "Awards & TV Shows", "http://172.16.50.10/DHAKA-FLIX-10/Awards%20%26%20TV%20Shows/")
     )
 
     private val client = OkHttpClient.Builder()
@@ -80,18 +91,36 @@ class DhakaFlixRepository(context: Context) {
             host.matches(Regex("^192\\.168\\.\\d{1,3}\\.\\d{1,3}$"))
     }
 
+    private fun encodePathSegmentSafe(segment: String): String {
+        val decoded = runCatching { URLDecoder.decode(segment, "UTF-8") }.getOrDefault(segment)
+        return URLEncoder.encode(decoded, "UTF-8")
+            .replace("+", "%20")
+            .replace("%28", "(")
+            .replace("%29", ")")
+            .replace("%26", "&")
+            .replace("%2D", "-")
+            .replace("%5F", "_")
+            .replace("%2E", ".")
+    }
+
     private fun sanitizeUrl(raw: String): String {
-        val trimmed = raw.trim()
-            .replace("[", "%5B")
-            .replace("]", "%5D")
-            .replace("(", "%28")
-            .replace(")", "%29")
-            .replace(" ", "%20")
-        val uri = URI(trimmed)
-        require(uri.scheme == "http" && isAllowedHost(uri.host)) {
-            "Blocked URL outside local ISP network: ${uri.host}"
+        val trimmed = raw.trim().replace(" ", "%20")
+        val initialUri = URI(trimmed)
+        require(initialUri.scheme == "http" && isAllowedHost(initialUri.host)) {
+            "Blocked URL outside local ISP network: ${initialUri.host}"
         }
-        return uri.toASCIIString()
+        val rawPath = initialUri.rawPath ?: "/"
+        val endsWithSlash = rawPath.endsWith("/")
+        val segments = rawPath.split("/").filter { it.isNotEmpty() }
+        val rebuiltPath = buildString {
+            append("/")
+            if (segments.isNotEmpty()) {
+                append(segments.joinToString("/") { encodePathSegmentSafe(it) })
+                if (endsWithSlash) append("/")
+            }
+        }
+        val portPart = if (initialUri.port != -1) ":${initialUri.port}" else ""
+        return "http://${initialUri.host}$portPart$rebuiltPath"
     }
 
     private fun isNavFolder(rawName: String, cleanTitle: String): Boolean {
