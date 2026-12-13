@@ -1,0 +1,428 @@
+package com.dhakaflix.tv
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import org.jsoup.Jsoup
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+data class CategoryTab(val id: String, val name: String, val url: String)
+data class SubtitleFile(val name: String, val url: String)
+
+data class MediaEntry(
+    val url: String,
+    val rawName: String,
+    val title: String,
+    val searchTitle: String,
+    val year: String? = null,
+    val resolution: String? = null,
+    val episodeTag: String? = null,
+    val dualAudio: Boolean = false,
+    val isVideo: Boolean = false,
+    val isNav: Boolean = false,
+    val categoryName: String? = null,
+    val posterUrl: String? = null,
+    val resumePositionMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+data class DirectoryResult(
+    val currentUrl: String,
+    val folders: List<MediaEntry>,
+    val videos: List<MediaEntry>,
+    val subtitles: List<SubtitleFile>,
+    val localPoster: String?
+)
+
+class DhakaFlixRepository(context: Context) {
+
+    private val prefs = context.getSharedPreferences("dhaka_flix_tv_prefs", Context.MODE_PRIVATE)
+
+    val categories = listOf(
+        CategoryTab("home", "Home", "http://172.16.50.4/"),
+        CategoryTab("eng", "English", "http://172.16.50.7/DHAKA-FLIX-7/English%20Movies/"),
+        CategoryTab("eng1080", "English 1080p", "http://172.16.50.14/DHAKA-FLIX-14/English%20Movies%20%281080p%29/"),
+        CategoryTab("hindi", "Hindi", "http://172.16.50.14/DHAKA-FLIX-14/Hindi%20Movies/"),
+        CategoryTab("south", "South Dubbed", "http://172.16.50.14/DHAKA-FLIX-14/SOUTH%20INDIAN%20MOVIES/Hindi%20Dubbed/"),
+        CategoryTab("series", "TV Series", "http://172.16.50.12/DHAKA-FLIX-12/TV-WEB-Series/")
+    )
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    private val videoExts = setOf("mkv", "mp4", "webm", "avi", "mov", "m4v")
+    private val subExts = setOf("srt", "vtt", "ass", "ssa")
+    private val imgExts = setOf("jpg", "jpeg", "png", "webp")
+
+    private val dirCache = ConcurrentHashMap<String, Pair<Long, DirectoryResult>>()
+    private val posterMemCache = ConcurrentHashMap<String, String>()
+    private val searchIndex = ConcurrentHashMap<String, MediaEntry>()
+
+    @Volatile
+    var isIndexingSearch = false
+        private set
+
+    private fun isAllowedHost(host: String?): Boolean {
+        if (host.isNullOrBlank()) return false
+        return host.matches(Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\.\\d{1,3}\\.\\d{1,3}$")) ||
+            host.matches(Regex("^10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$")) ||
+            host.matches(Regex("^192\\.168\\.\\d{1,3}\\.\\d{1,3}$"))
+    }
+
+    private fun sanitizeUrl(raw: String): String {
+        val trimmed = raw.trim()
+            .replace("[", "%5B")
+            .replace("]", "%5D")
+            .replace("(", "%28")
+            .replace(")", "%29")
+            .replace(" ", "%20")
+        val uri = URI(trimmed)
+        require(uri.scheme == "http" && isAllowedHost(uri.host)) {
+            "Blocked URL outside local ISP network: ${uri.host}"
+        }
+        return uri.toASCIIString()
+    }
+
+    private fun isNavFolder(rawName: String, cleanTitle: String): Boolean {
+        val s = rawName.trim()
+        if (s.matches(Regex("^\\(?\\d{4}(\\s*[-–&]\\s*\\d{4})?\\)?(\\s*1080p.*|\\s*&.*)?$", RegexOption.IGNORE_CASE))) return true
+        if (s.matches(Regex("^(19|20)\\d{2}\\s*(&|to|-)\\s*before.*", RegexOption.IGNORE_CASE))) return true
+        if (s.matches(Regex("^[A-Z0-9]\\s*[-–]\\s*[A-Z0-9]$", RegexOption.IGNORE_CASE)) || s.matches(Regex("^[A-Z]$", RegexOption.IGNORE_CASE))) return true
+        if (cleanTitle.matches(Regex("^(season|series|part|vol|volume|disc)\\s*\\d+$", RegexOption.IGNORE_CASE))) return true
+        if (s.matches(Regex("^(subs?|subtitles?)$", RegexOption.IGNORE_CASE))) return true
+        if (s.matches(Regex("^(movies?|english|hindi|bangla|tamil|telugu|south|korean|anime|animation|dubbed|dual audio|tv|web|1080p|720p|4k|dhaka-flix).*", RegexOption.IGNORE_CASE)) &&
+            !s.contains(Regex("\\(\\d{4}\\)"))
+        ) return true
+        return false
+    }
+
+    private fun parseMeta(segment: String, url: String, isVideo: Boolean, categoryLabel: String? = null): MediaEntry {
+        val decoded = runCatching { URLDecoder.decode(segment, "UTF-8") }.getOrDefault(segment).trimEnd('/')
+        val noExt = decoded.replace(Regex("\\.(mkv|mp4|avi|webm|mov|m4v)$", RegexOption.IGNORE_CASE), "")
+
+        val epMatch = Regex("\\b(S\\d{1,2}\\s*E\\d{1,3}|E\\d{1,3}|Episode\\s*\\d{1,3})\\b", RegexOption.IGNORE_CASE).find(noExt)
+        val epTag = epMatch?.value?.uppercase()?.replace("\\s+".toRegex(), "")
+
+        val yearMatch = Regex("\\((\\d{4})\\)|\\b(19\\d{2}|20\\d{2})\\b").find(noExt)
+        val year = yearMatch?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
+
+        val resMatch = Regex("\\b(2160p|4K|1080p|720p|480p)\\b", RegexOption.IGNORE_CASE).find(noExt)
+        val resolution = resMatch?.value?.uppercase()
+
+        val dualAudio = noExt.contains(Regex("dual\\s*audio", RegexOption.IGNORE_CASE))
+
+        var searchTitle = noExt
+            .replace(Regex("[\\(\\[]?(19\\d{2}|20\\d{2})[\\)\\]]?.*$"), "")
+            .replace(Regex("\\b(S\\d{1,2}\\s*E\\d{1,3}|Season\\s*\\d+|Complete\\s*Series)\\b.*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\b(2160p|1080p|720p|480p|WEB-DL|WEBRip|BluRay|BRRip|HDRip|NF|AMZN|DSNP|x264|x265|HEVC|AAC|DD5)\\b.*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\[.*?\\]"), " ")
+            .replace(Regex("[._]"), " ")
+            .replace(Regex("\\s*-\\s*$"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        if (searchTitle.isBlank()) searchTitle = noExt.replace(Regex("[._]"), " ").trim()
+
+        val displayTitle = if (epTag != null && !searchTitle.uppercase().contains(epTag)) {
+            "$epTag • $searchTitle"
+        } else searchTitle
+
+        val nav = !isVideo && isNavFolder(decoded, searchTitle)
+
+        return MediaEntry(
+            url = url,
+            rawName = decoded,
+            title = displayTitle,
+            searchTitle = searchTitle,
+            year = year,
+            resolution = resolution,
+            episodeTag = epTag,
+            dualAudio = dualAudio,
+            isVideo = isVideo,
+            isNav = nav,
+            categoryName = categoryLabel
+        )
+    }
+
+    suspend fun browseDirectory(rawUrl: String, categoryLabel: String? = null): DirectoryResult = withContext(Dispatchers.IO) {
+        val safeTarget = sanitizeUrl(if (rawUrl.endsWith("/")) rawUrl else "$rawUrl/")
+        val cached = dirCache[safeTarget]
+        if (cached != null && System.currentTimeMillis() - cached.first < 180_000L) {
+            return@withContext cached.second
+        }
+
+        val req = Request.Builder()
+            .url(safeTarget)
+            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+            .header("Connection", "close")
+            .build()
+
+        val html = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw Exception("HTTP ${resp.code} from ISP server")
+            resp.body?.string().orEmpty()
+        }
+
+        val baseUri = URI(safeTarget)
+        val decodedBasePath = URLDecoder.decode(baseUri.rawPath, "UTF-8")
+        val isPortalHost = baseUri.host == "172.16.50.4"
+
+        val doc = Jsoup.parse(html, safeTarget)
+        val seen = HashSet<String>()
+        val folders = mutableListOf<MediaEntry>()
+        val videos = mutableListOf<MediaEntry>()
+        val subs = mutableListOf<SubtitleFile>()
+        val images = mutableListOf<String>()
+
+        for (a in doc.select("a[href]")) {
+            val href = a.attr("href").trim()
+            if (href.isEmpty() || href.startsWith("?") || href.startsWith("#") || href.startsWith("javascript:") || href.startsWith("mailto:")) continue
+
+            val resolved = runCatching { baseUri.resolve(href.replace(" ", "%20")) }.getOrNull() ?: continue
+            if (resolved.scheme != "http" || !isAllowedHost(resolved.host)) continue
+            if (resolved.rawPath.contains("/_h5ai/")) continue
+
+            if (isPortalHost) {
+                val cleanHref = sanitizeUrl(URI(resolved.scheme, resolved.authority, resolved.rawPath, null, null).toASCIIString())
+                val folderHref = if (cleanHref.endsWith("/")) cleanHref else "$cleanHref/"
+                if (folderHref == safeTarget || folderHref.matches(Regex(".*\\.(css|js|ico|svg|gif|png|jpe?g|webp|php|html?)/?$", RegexOption.IGNORE_CASE))) continue
+                if (!seen.add(folderHref)) continue
+
+                val label = a.text().trim().ifEmpty {
+                    URLDecoder.decode(resolved.rawPath, "UTF-8").trim('/').substringAfterLast('/').ifEmpty { resolved.host }
+                }
+                folders.add(
+                    MediaEntry(
+                        url = folderHref,
+                        rawName = label,
+                        title = label,
+                        searchTitle = label,
+                        resolution = if (label.contains("1080p", true)) "1080P" else null,
+                        isVideo = false,
+                        isNav = true
+                    )
+                )
+                continue
+            }
+
+            if (resolved.host != baseUri.host || resolved.rawQuery != null) continue
+            val decodedPath = URLDecoder.decode(resolved.rawPath, "UTF-8")
+            if (!decodedPath.startsWith(decodedBasePath)) continue
+
+            val remainder = decodedPath.removePrefix(decodedBasePath)
+            if (remainder.isEmpty()) continue
+            val isFolder = remainder.endsWith("/")
+            val cleanSeg = if (isFolder) remainder.dropLast(1) else remainder
+            if (cleanSeg.isEmpty() || cleanSeg.contains("/")) continue
+
+            val finalHref = sanitizeUrl(resolved.toASCIIString())
+            if (!seen.add(finalHref)) continue
+
+            if (isFolder) {
+                val entry = parseMeta(cleanSeg, if (finalHref.endsWith("/")) finalHref else "$finalHref/", false, categoryLabel)
+                folders.add(entry)
+                if (!entry.isNav) searchIndex.putIfAbsent(entry.url, entry)
+            } else {
+                val ext = cleanSeg.substringAfterLast('.', "").lowercase()
+                when {
+                    ext in videoExts -> {
+                        val entry = parseMeta(cleanSeg, finalHref, true, categoryLabel)
+                        videos.add(entry)
+                        searchIndex.putIfAbsent(entry.url, entry)
+                    }
+                    ext in subExts -> subs.add(SubtitleFile(cleanSeg, finalHref))
+                    ext in imgExts -> images.add(finalHref)
+                }
+            }
+        }
+
+        videos.sortWith(compareBy { it.rawName.lowercase() })
+
+        val res = DirectoryResult(
+            currentUrl = safeTarget,
+            folders = folders,
+            videos = videos,
+            subtitles = subs,
+            localPoster = images.firstOrNull()
+        )
+        dirCache[safeTarget] = System.currentTimeMillis() to res
+        res
+    }
+
+    suspend fun discoverSubtitlesForVideo(videoUrl: String): List<SubtitleFile> = withContext(Dispatchers.IO) {
+        runCatching {
+            val parentUrl = videoUrl.substringBeforeLast('/') + "/"
+            val dir = browseDirectory(parentUrl)
+            val all = dir.subtitles.toMutableList()
+            val subFolders = dir.folders.filter { it.rawName.trim().matches(Regex("^(subs?|subtitles?)$", RegexOption.IGNORE_CASE)) }
+            for (sf in subFolders.take(2)) {
+                runCatching {
+                    val subDir = browseDirectory(sf.url)
+                    all.addAll(subDir.subtitles.map { SubtitleFile("${sf.rawName}/${it.name}", it.url) })
+                }
+            }
+            all.distinctBy { it.url }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchPosterUrl(searchTitle: String, year: String?): String? = withContext(Dispatchers.IO) {
+        val clean = searchTitle.replace(Regex("[-:]"), " ").replace(Regex("\\s+"), " ").trim().take(55)
+        if (clean.length < 2) return@withContext null
+
+        val key = "poster_${clean.lowercase()}_${year.orEmpty()}"
+        posterMemCache[key]?.let { return@withContext it.ifEmpty { null } }
+        prefs.getString(key, null)?.let { cached ->
+            posterMemCache[key] = cached
+            return@withContext cached.ifEmpty { null }
+        }
+
+        suspend fun queryImdb(q: String): String? {
+            val encoded = URLEncoder.encode(q, "UTF-8")
+            val req = Request.Builder()
+                .url("https://v3.sg.media-imdb.com/suggestion/x/$encoded.json")
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            return runCatching {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return null
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    val arr = root.optJSONArray("d") ?: return null
+                    var fallbackPoster: String? = null
+                    val targetYear = year?.toIntOrNull()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        if (!obj.optString("id").startsWith("tt")) continue
+                        val img = obj.optJSONObject("i")?.optString("imageUrl") ?: continue
+                        val resized = img.replace(Regex("\\._V1_.*?\\.(jpg|png|webp)$", RegexOption.IGNORE_CASE), "._V1_UX420_.$1")
+                        if (fallbackPoster == null) fallbackPoster = resized
+                        val itemYear = obj.optInt("y", 0)
+                        if (targetYear != null && itemYear > 0 && kotlin.math.abs(itemYear - targetYear) <= 1) {
+                            return resized
+                        }
+                    }
+                    fallbackPoster
+                }
+            }.getOrNull()
+        }
+
+        val found = (if (!year.isNullOrBlank()) queryImdb("$clean $year") else null) ?: queryImdb(clean)
+        posterMemCache[key] = found.orEmpty()
+        prefs.edit().putString(key, found.orEmpty()).apply()
+        found
+    }
+
+    suspend fun searchGlobal(query: String): List<MediaEntry> = withContext(Dispatchers.IO) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return@withContext emptyList()
+
+        if (!isIndexingSearch && searchIndex.size < 30) {
+            isIndexingSearch = true
+            try {
+                for (cat in categories.filter { it.id != "home" }) {
+                    delay(300)
+                    val top = runCatching { browseDirectory(cat.url, cat.name) }.getOrNull() ?: continue
+                    val yearDirs = top.folders.filter { it.isNav }.sortedByDescending { it.rawName }.take(8)
+                    for (yd in yearDirs) {
+                        delay(350)
+                        runCatching { browseDirectory(yd.url, cat.name) }
+                    }
+                }
+            } finally {
+                isIndexingSearch = false
+            }
+        }
+
+        val tokens = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        searchIndex.values.filter { item ->
+            val hay = "${item.title} ${item.rawName} ${item.year.orEmpty()} ${item.categoryName.orEmpty()}".lowercase()
+            tokens.all { hay.contains(it) }
+        }.take(80)
+    }
+
+    fun getHistory(): List<MediaEntry> = decodeEntries(prefs.getString("watch_history_json", "[]") ?: "[]")
+
+    fun saveProgress(entry: MediaEntry, positionMs: Long, durationMs: Long) {
+        if (positionMs < 5_000L) return
+        val current = getHistory().toMutableList()
+        current.removeAll { it.url == entry.url }
+
+        if (durationMs <= 60_000L || positionMs.toDouble() / durationMs.toDouble() < 0.95) {
+            current.add(0, entry.copy(isVideo = true, resumePositionMs = positionMs, durationMs = durationMs))
+        }
+        prefs.edit().putString("watch_history_json", encodeEntries(current.take(25))).apply()
+    }
+
+    fun clearHistory() {
+        prefs.edit().putString("watch_history_json", "[]").apply()
+    }
+
+    fun getWatchlist(): List<MediaEntry> = decodeEntries(prefs.getString("watchlist_json", "[]") ?: "[]")
+
+    fun toggleWatchlist(entry: MediaEntry): Boolean {
+        val current = getWatchlist().toMutableList()
+        val idx = current.indexOfFirst { it.url == entry.url }
+        val added = if (idx >= 0) {
+            current.removeAt(idx)
+            false
+        } else {
+            current.add(0, entry)
+            true
+        }
+        prefs.edit().putString("watchlist_json", encodeEntries(current)).apply()
+        return added
+    }
+
+    private fun encodeEntries(list: List<MediaEntry>): String {
+        val arr = JSONArray()
+        for (e in list) {
+            arr.put(
+                JSONObject().apply {
+                    put("url", e.url)
+                    put("rawName", e.rawName)
+                    put("title", e.title)
+                    put("searchTitle", e.searchTitle)
+                    put("year", e.year ?: "")
+                    put("resolution", e.resolution ?: "")
+                    put("episodeTag", e.episodeTag ?: "")
+                    put("dualAudio", e.dualAudio)
+                    put("isVideo", e.isVideo)
+                    put("posterUrl", e.posterUrl ?: "")
+                    put("resumePositionMs", e.resumePositionMs)
+                    put("durationMs", e.durationMs)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeEntries(json: String): List<MediaEntry> = runCatching {
+        val arr = JSONArray(json)
+        List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            MediaEntry(
+                url = o.getString("url"),
+                rawName = o.optString("rawName"),
+                title = o.optString("title"),
+                searchTitle = o.optString("searchTitle"),
+                year = o.optString("year").ifEmpty { null },
+                resolution = o.optString("resolution").ifEmpty { null },
+                episodeTag = o.optString("episodeTag").ifEmpty { null },
+                dualAudio = o.optBoolean("dualAudio"),
+                isVideo = o.optBoolean("isVideo", true),
+                posterUrl = o.optString("posterUrl").ifEmpty { null },
+                resumePositionMs = o.optLong("resumePositionMs", 0L),
+                durationMs = o.optLong("durationMs", 0L)
+            )
+        }
+    }.getOrDefault(emptyList())
+}
