@@ -62,6 +62,7 @@ fun CinemaActionButton(
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(isFocused) { if (isFocused) isAtLeftmostContent = true }
     val bgColor = when {
         isFocused -> Color.White
         isPrimary -> Color(0xFFE50914)
@@ -131,6 +132,9 @@ fun BrowseScreen(
 ) {
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val sidebarTopFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val contentColumnFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    var isAtLeftmostContent by remember { mutableStateOf(true) }
 
     var sidebarOpen by remember { mutableStateOf(false) }
     var activeTabId by remember { mutableStateOf("home") }
@@ -308,13 +312,14 @@ fun BrowseScreen(
                 if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     when (event.nativeKeyEvent.keyCode) {
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            if (!sidebarOpen) {
+                            if (!sidebarOpen && isAtLeftmostContent) {
                                 sidebarOpen = true
                                 true
                             } else false
                         }
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (sidebarOpen) {
+        LaunchedEffect(Unit) { runCatching { sidebarTopFocus.requestFocus() } }
                                 sidebarOpen = false
                                 true
                             } else false

@@ -49,6 +49,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: "MOJAFLIXTIME v1.0.${{ github.run_number }}"
+          name: "MojaFlix v1.0.${{ github.run_number }}"
           body: "Download **dhaka-flix-tv.apk** below and install it on your Google TV, Android TV, or Android phone."
           files: dhaka-flix-tv.apk

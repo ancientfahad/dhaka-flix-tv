@@ -99,7 +99,7 @@ suspend fun loadMojaDynamicHome(
                     compareByDescending<MediaEntry> { it.year?.toIntOrNull() ?: 0 }
                         .thenBy { it.rawName.lowercase() }
                 )
-                val picks = (prioritized.take(3) + prioritized.drop(3).shuffled(rng).take(2)).distinctBy { it.url }
+                val picks = (prioritized.take(6) + prioritized.drop(6).shuffled(rng).take(4)).distinctBy { it.url }
 
                 for (sub in picks) {
                     runCatching {
@@ -146,7 +146,10 @@ suspend fun loadMojaDynamicHome(
             }
         }.distinctBy { it.url }
 
-        val top10Trending2026 = (ranked2026 + strictly2026Catalog.filterNot { r -> ranked2026.any { it.url == r.url } })
+        val recentFallback = collected
+            .filterNot { it.isNav }
+            .sortedByDescending { it.year?.toIntOrNull() ?: 0 }
+        val top10Trending2026 = (ranked2026 + strictly2026Catalog + recentFallback)
             .distinctBy { it.url }
             .take(10)
 
