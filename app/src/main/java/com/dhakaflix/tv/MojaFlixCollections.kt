@@ -14,7 +14,7 @@ data class FranchiseBlueprint(
 private fun normalizeMojaTitle(s: String): String =
     s.lowercase()
         .replace(Regex("[^a-z0-9 ]"), " ")
-        .replace(Regex("\s+"), " ")
+        .replace(Regex("\\s+"), " ")
         .trim()
 
 fun build500MojaCollections(
@@ -74,8 +74,8 @@ fun build500MojaCollections(
 
     val prefixGroups = catalog.groupBy { entry ->
         normalizeMojaTitle(entry.title)
-            .replace(Regex("\b(part|chapter|vol|season|s|episode|ep)\s*\d+.*$"), "")
-            .replace(Regex("\b\d+$"), "")
+            .replace(Regex("\\b(part|chapter|vol|season|s|episode|ep)\\s*\\d+.*$"), "")
+            .replace(Regex("\\b\\d+$"), "")
             .trim()
     }.filter { (prefix, list) -> prefix.length >= 4 && list.size >= 2 }
 
