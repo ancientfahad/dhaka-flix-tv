@@ -1,13 +1,17 @@
 package com.dhakaflix.tv
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -21,10 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -39,7 +40,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import android.view.KeyEvent
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
@@ -132,11 +132,13 @@ fun BrowseScreen(
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
+    var sidebarOpen by remember { mutableStateOf(isTelevision) }
     var activeTabId by remember { mutableStateOf("home") }
     var urlStack by remember { mutableStateOf(listOf(repo.categories.first().url)) }
     val currentUrl = urlStack.last()
 
-    var viewMode by remember { mutableStateOf("home_curated") } // home_curated | browse | watchlist | search
+    var viewMode by remember { mutableStateOf("home_curated") }
+    var featuredEntry by remember { mutableStateOf<MediaEntry?>(null) }
     var curatedShelves by remember { mutableStateOf<List<CuratedShelf>>(emptyList()) }
     var dirData by remember { mutableStateOf<DirectoryResult?>(null) }
     var searchResults by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
@@ -191,30 +193,32 @@ fun BrowseScreen(
         }
     }
 
-    fun loadCuratedHome() {
+    fun loadCuratedHome(forceRefresh: Boolean = false) {
         activeTabId = "home"
         viewMode = "home_curated"
         errorMsg = null
         refreshLists()
-        if (curatedShelves.isNotEmpty()) {
+        if (curatedShelves.isNotEmpty() && !forceRefresh) {
             isLoading = false
             return
         }
         isLoading = true
         scope.launch {
-            runCatching { repo.loadCuratedHomeShelves() }
-                .onSuccess { shelves ->
+            runCatching { repo.loadDynamicHomeShelves() }
+                .onSuccess { (hero, shelves) ->
+                    featuredEntry = hero
                     curatedShelves = shelves
                     isLoading = false
                 }
                 .onFailure { err ->
-                    errorMsg = err.message ?: "Could not load curated home shelves"
+                    errorMsg = err.message ?: "Could not load dynamic home shelves"
                     isLoading = false
                 }
         }
     }
 
     fun loadCategoryTab(tab: CategoryTab, pushStack: Boolean = false) {
+        if (!isTelevision) sidebarOpen = false
         if (tab.id == "home") {
             loadCuratedHome()
             return
@@ -283,171 +287,233 @@ fun BrowseScreen(
         stepBack()
     }
 
-    val horizontalPad = if (isTelevision) 36.dp else 16.dp
-    val verticalPad = if (isTelevision) 20.dp else 14.dp
-    val minCardWidth = if (isTelevision) 152.dp else 132.dp
+    val horizontalPad = if (isTelevision) 28.dp else 14.dp
+    val verticalPad = if (isTelevision) 18.dp else 12.dp
+    val minCardWidth = if (isTelevision) 152.dp else 130.dp
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0E0E12))
             .statusBarsPadding()
-            .padding(horizontal = horizontalPad, vertical = verticalPad)
     ) {
-        // Top Header: CINEFLUX Brand + Search
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
+        // Collapsible Left Sidebar with all 17 Libraries + My List
+        AnimatedVisibility(
+            visible = sidebarOpen,
+            enter = expandHorizontally(),
+            exit = shrinkHorizontally()
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (viewMode != "home_curated") {
-                    CinemaActionButton(text = "Back", onClick = { stepBack() })
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(if (isTelevision) 34.dp else 28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFFE50914), Color(0xFF99040C))))
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                }
-                Text(
-                    text = "MOJAFLIXTIME",
-                    color = Color.White,
-                    fontSize = if (isTelevision) 23.sp else 19.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 2.sp,
-                    modifier = Modifier.clickable { loadCuratedHome() }
-                )
-            }
-
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { q ->
-                    searchQuery = q
-                    if (q.length >= 2) {
-                        viewMode = "search"
-                        isLoading = true
-                        scope.launch {
-                            searchResults = repo.searchGlobal(q)
-                            isLoading = false
-                        }
-                    } else if (q.isEmpty() && viewMode == "search") {
-                        loadCuratedHome()
-                    }
-                },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.Gray) },
-                placeholder = { Text("Search movies & series...", color = Color.Gray, fontSize = 13.sp) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                    focusedBorderColor = Color(0xFFE50914),
-                    unfocusedBorderColor = Color(0xFF2B2B35)
-                ),
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 16.dp),
                 modifier = Modifier
-                    .widthIn(min = 160.dp, max = 260.dp)
-                    .height(50.dp)
-            )
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // 17 Dhaka-Flix Library Pills + My List
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(repo.categories) { cat ->
-                val isSelected = (viewMode == "home_curated" && cat.id == "home") ||
-                    (viewMode == "browse" && activeTabId == cat.id)
-                CinemaActionButton(
-                    text = cat.name,
-                    isSelected = isSelected,
-                    onClick = { loadCategoryTab(cat, pushStack = false) }
-                )
-            }
-
-            item {
-                val favLabel = if (watchlist.isNotEmpty()) "My List (${watchlist.size})" else "My List"
-                CinemaActionButton(
-                    text = favLabel,
-                    isSelected = viewMode == "watchlist",
-                    onClick = {
-                        refreshLists()
-                        viewMode = "watchlist"
-                    }
-                )
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        when {
-            isLoading -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(color = Color(0xFFE50914))
-                        Text("Curating Dhaka-Flix shelves...", color = Color(0xFFA1A1AA), fontSize = 13.sp)
-                    }
-                }
-            }
-
-            errorMsg != null -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Connection Error: $errorMsg", color = Color(0xFFF87171), fontSize = 15.sp)
-                        Spacer(Modifier.height(12.dp))
-                        CinemaActionButton(
-                            text = "Retry",
-                            isPrimary = true,
-                            onClick = {
-                                if (viewMode == "home_curated") {
-                                    curatedShelves = emptyList()
-                                    loadCuratedHome()
-                                } else {
-                                    loadCategoryTab(repo.categories.firstOrNull { it.id == activeTabId } ?: repo.categories.first(), pushStack = true)
-                                }
-                            }
+                    .width(if (isTelevision) 225.dp else 205.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xFF13131A))
+            ) {
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 10.dp, start = 4.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0xFFE50914))
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            text = "MOJAFLIXTIME",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp
                         )
                     }
                 }
+
+                item {
+                    val favLabel = if (watchlist.isNotEmpty()) "My List (${watchlist.size})" else "My List"
+                    CinemaActionButton(
+                        text = favLabel,
+                        icon = Icons.Rounded.Bookmarks,
+                        isSelected = viewMode == "watchlist",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (!isTelevision) sidebarOpen = false
+                            refreshLists()
+                            viewMode = "watchlist"
+                        }
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+
+                items(repo.categories, key = { it.id }) { cat ->
+                    val isSelected = (viewMode == "home_curated" && cat.id == "home") ||
+                        (viewMode == "browse" && activeTabId == cat.id)
+                    CinemaActionButton(
+                        text = cat.name,
+                        icon = if (cat.id == "home") Icons.Rounded.Home else Icons.Rounded.Folder,
+                        isSelected = isSelected,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { loadCategoryTab(cat, pushStack = false) }
+                    )
+                }
+            }
+        }
+
+        // Main Content Area
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .padding(horizontal = horizontalPad, vertical = verticalPad)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CinemaActionButton(
+                        text = if (sidebarOpen) "Hide Menu" else "Libraries",
+                        icon = Icons.Rounded.Menu,
+                        onClick = { sidebarOpen = !sidebarOpen }
+                    )
+                    if (viewMode != "home_curated") {
+                        CinemaActionButton(
+                            text = "Back",
+                            icon = Icons.Rounded.ArrowBack,
+                            onClick = { stepBack() }
+                        )
+                    }
+                    if (!sidebarOpen) {
+                        Text(
+                            text = "MOJAFLIXTIME",
+                            color = Color.White,
+                            fontSize = if (isTelevision) 21.sp else 18.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.5.sp,
+                            modifier = Modifier.clickable { loadCuratedHome() }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { q ->
+                        searchQuery = q
+                        if (q.length >= 2) {
+                            viewMode = "search"
+                            isLoading = true
+                            scope.launch {
+                                searchResults = repo.searchGlobal(q)
+                                isLoading = false
+                            }
+                        } else if (q.isEmpty() && viewMode == "search") {
+                            loadCuratedHome()
+                        }
+                    },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.Gray) },
+                    placeholder = { Text("Search movies & series...", color = Color.Gray, fontSize = 13.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = Color(0xFFE50914),
+                        unfocusedBorderColor = Color(0xFF2B2B35)
+                    ),
+                    modifier = Modifier
+                        .widthIn(min = 150.dp, max = 250.dp)
+                        .height(50.dp)
+                )
             }
 
-            viewMode == "home_curated" -> {
-                val featured = curatedShelves.firstOrNull()?.items?.firstOrNull()
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(22.dp),
-                    contentPadding = PaddingValues(bottom = 36.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    if (featured != null) {
-                        item {
-                            HeroSpotlightCard(
-                                entry = featured,
-                                repo = repo,
-                                isFav = watchlist.any { it.url == featured.url },
-                                isTelevision = isTelevision,
-                                onPlay = { openMediaEntry(featured) },
-                                onToggleFav = {
-                                    repo.toggleWatchlist(featured)
-                                    refreshLists()
+            Spacer(Modifier.height(14.dp))
+
+            when {
+                isLoading -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(color = Color(0xFFE50914))
+                            Text("Updating daily shelves & franchises...", color = Color(0xFFA1A1AA), fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                errorMsg != null -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Connection Error: $errorMsg", color = Color(0xFFF87171), fontSize = 15.sp)
+                            Spacer(Modifier.height(12.dp))
+                            CinemaActionButton(
+                                text = "Retry",
+                                isPrimary = true,
+                                onClick = {
+                                    if (viewMode == "home_curated") {
+                                        loadCuratedHome(forceRefresh = true)
+                                    } else {
+                                        loadCategoryTab(repo.categories.firstOrNull { it.id == activeTabId } ?: repo.categories.first(), pushStack = true)
+                                    }
                                 }
                             )
                         }
                     }
+                }
 
-                    if (history.isNotEmpty()) {
-                        item {
+                viewMode == "home_curated" -> {
+                    val featured = featuredEntry ?: curatedShelves.firstOrNull()?.items?.firstOrNull()
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(22.dp),
+                        contentPadding = PaddingValues(bottom = 36.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        if (featured != null) {
+                            item {
+                                HeroSpotlightCard(
+                                    entry = featured,
+                                    repo = repo,
+                                    isFav = watchlist.any { it.url == featured.url },
+                                    isTelevision = isTelevision,
+                                    onPlay = { openMediaEntry(featured) },
+                                    onToggleFav = {
+                                        repo.toggleWatchlist(featured)
+                                        refreshLists()
+                                    }
+                                )
+                            }
+                        }
+
+                        if (history.isNotEmpty()) {
+                            item {
+                                ShelfRowSection(
+                                    title = "Continue Watching",
+                                    items = history,
+                                    watchlist = watchlist,
+                                    cardWidth = minCardWidth,
+                                    repo = repo,
+                                    onSelect = { openMediaEntry(it) },
+                                    onToggleFav = {
+                                        repo.toggleWatchlist(it)
+                                        refreshLists()
+                                    }
+                                )
+                            }
+                        }
+
+                        items(curatedShelves, key = { it.id }) { shelf ->
                             ShelfRowSection(
-                                title = "Continue Watching",
-                                items = history,
+                                title = shelf.title,
+                                items = shelf.items,
                                 watchlist = watchlist,
                                 cardWidth = minCardWidth,
+                                isTopTen = shelf.isTopTen,
                                 repo = repo,
                                 onSelect = { openMediaEntry(it) },
                                 onToggleFav = {
@@ -457,14 +523,20 @@ fun BrowseScreen(
                             )
                         }
                     }
+                }
 
-                    items(curatedShelves, key = { it.id }) { shelf ->
-                        ShelfRowSection(
-                            title = shelf.title,
-                            items = shelf.items,
+                viewMode == "watchlist" -> {
+                    Text("My Watchlist", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
+                    if (watchlist.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("Tap ♡ on any poster card to build your MOJAFLIXTIME Watchlist.", color = Color.Gray)
+                        }
+                    } else {
+                        MediaGrid(
+                            items = watchlist,
                             watchlist = watchlist,
-                            cardWidth = minCardWidth,
-                            isTopTen = shelf.isTopTen,
+                            minCardWidth = minCardWidth,
                             repo = repo,
                             onSelect = { openMediaEntry(it) },
                             onToggleFav = {
@@ -474,18 +546,13 @@ fun BrowseScreen(
                         )
                     }
                 }
-            }
 
-            viewMode == "watchlist" -> {
-                Text("My Watchlist", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
-                if (watchlist.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Tap ♡ on any poster card to build your MOJAFLIXTIME Watchlist.", color = Color.Gray)
-                    }
-                } else {
+                viewMode == "search" -> {
+                    val idxNote = if (repo.isIndexingSearch) " (Indexing libraries...)" else ""
+                    Text("Search Results$idxNote", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
                     MediaGrid(
-                        items = watchlist,
+                        items = searchResults,
                         watchlist = watchlist,
                         minCardWidth = minCardWidth,
                         repo = repo,
@@ -496,61 +563,44 @@ fun BrowseScreen(
                         }
                     )
                 }
-            }
 
-            viewMode == "search" -> {
-                val idxNote = if (repo.isIndexingSearch) " (Indexing libraries...)" else ""
-                Text("Search Results$idxNote", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
-                MediaGrid(
-                    items = searchResults,
-                    watchlist = watchlist,
-                    minCardWidth = minCardWidth,
-                    repo = repo,
-                    onSelect = { openMediaEntry(it) },
-                    onToggleFav = {
-                        repo.toggleWatchlist(it)
-                        refreshLists()
-                    }
-                )
-            }
-
-            else -> {
-                val data = dirData ?: return@Column
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = minCardWidth),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(bottom = 32.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(data.videos.size) { idx ->
-                        val vid = data.videos[idx].copy(posterUrl = data.localPoster)
-                        val savedPos = history.find { it.url == vid.url }?.resumePositionMs ?: 0L
-                        PosterCard(
-                            entry = vid.copy(resumePositionMs = savedPos),
-                            repo = repo,
-                            isFav = watchlist.any { it.url == vid.url },
-                            onClick = { openMediaEntry(vid.copy(resumePositionMs = savedPos)) },
-                            onToggleFav = {
-                                repo.toggleWatchlist(vid)
-                                refreshLists()
-                            }
-                        )
-                    }
-                    items(data.folders, key = { it.url }) { folder ->
-                        PosterCard(
-                            entry = folder,
-                            repo = repo,
-                            isFav = watchlist.any { it.url == folder.url },
-                            onClick = { openMediaEntry(folder) },
-                            onToggleFav = {
-                                if (!folder.isNav) {
-                                    repo.toggleWatchlist(folder)
+                else -> {
+                    val data = dirData ?: return@Column
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = minCardWidth),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(bottom = 32.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(data.videos.size) { idx ->
+                            val vid = data.videos[idx].copy(posterUrl = data.localPoster)
+                            val savedPos = history.find { it.url == vid.url }?.resumePositionMs ?: 0L
+                            PosterCard(
+                                entry = vid.copy(resumePositionMs = savedPos),
+                                repo = repo,
+                                isFav = watchlist.any { it.url == vid.url },
+                                onClick = { openMediaEntry(vid.copy(resumePositionMs = savedPos)) },
+                                onToggleFav = {
+                                    repo.toggleWatchlist(vid)
                                     refreshLists()
                                 }
-                            }
-                        )
+                            )
+                        }
+                        items(data.folders, key = { it.url }) { folder ->
+                            PosterCard(
+                                entry = folder,
+                                repo = repo,
+                                isFav = watchlist.any { it.url == folder.url },
+                                onClick = { openMediaEntry(folder) },
+                                onToggleFav = {
+                                    if (!folder.isNav) {
+                                        repo.toggleWatchlist(folder)
+                                        refreshLists()
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -575,7 +625,7 @@ private fun HeroSpotlightCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isTelevision) 240.dp else 185.dp)
+            .height(if (isTelevision) 235.dp else 185.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(Brush.horizontalGradient(listOf(Color(0xFF1D1014), Color(0xFF14141B))))
             .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
@@ -609,7 +659,7 @@ private fun HeroSpotlightCard(
                 Text(
                     text = entry.title,
                     color = Color.White,
-                    fontSize = if (isTelevision) 24.sp else 19.sp,
+                    fontSize = if (isTelevision) 23.sp else 18.sp,
                     fontWeight = FontWeight.Black,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis

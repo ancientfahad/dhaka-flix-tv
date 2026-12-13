@@ -32,7 +32,8 @@ data class MediaEntry(
     val categoryName: String? = null,
     val posterUrl: String? = null,
     val resumePositionMs: Long = 0L,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val addedEpochMs: Long = 0L
 )
 
 data class CuratedShelf(
@@ -585,5 +586,276 @@ class DhakaFlixRepository(context: Context) {
         )
 
         shelves.filter { it.items.isNotEmpty() }
+    }
+
+    private fun parseRowTimestampMs(rowText: String): Long {
+        // Match yyyy-MM-dd HH:mm or dd-MMM-yyyy HH:mm in Apache/Nginx autoindex listings
+        val isoMatch = Regex("(\d{4}-\d{2}-\d{2})[T\s]+(\d{2}:\d{2})").find(rowText)
+        if (isoMatch != null) {
+            runCatching {
+                val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                return fmt.parse("${isoMatch.groupValues[1]} ${isoMatch.groupValues[2]}")?.time ?: 0L
+            }
+        }
+        val dmyMatch = Regex("(\d{2}-[A-Za-z]{3}-\d{4})\s+(\d{2}:\d{2})").find(rowText)
+        if (dmyMatch != null) {
+            runCatching {
+                val fmt = java.text.SimpleDateFormat("dd-MMM-yyyy HH:mm", java.util.Locale.US)
+                return fmt.parse("${dmyMatch.groupValues[1]} ${dmyMatch.groupValues[2]}")?.time ?: 0L
+            }
+        }
+        return 0L
+    }
+
+    suspend fun loadDynamicHomeShelves(): Pair<MediaEntry?, List<CuratedShelf>> = withContext(Dispatchers.IO) {
+        val daySeed = java.time.LocalDate.now().toEpochDay()
+        val rng = java.util.Random(daySeed)
+
+        val collected = mutableListOf<MediaEntry>()
+        val seenUrls = HashSet<String>()
+
+        fun addAll(entries: List<MediaEntry>, tag: String) {
+            for (e in entries) {
+                if (e.isNav) continue
+                if (seenUrls.add(e.url)) {
+                    collected.add(e.copy(categoryName = e.categoryName ?: tag))
+                }
+            }
+        }
+
+        val sources = listOf(
+            "English" to "http://172.16.50.7/DHAKA-FLIX-7/English%20Movies/",
+            "English 1080p" to "http://172.16.50.14/DHAKA-FLIX-14/English%20Movies%20%281080p%29/",
+            "Hindi" to "http://172.16.50.14/DHAKA-FLIX-14/Hindi%20Movies/",
+            "South Dubbed" to "http://172.16.50.14/DHAKA-FLIX-14/SOUTH%20INDIAN%20MOVIES/Hindi%20Dubbed/",
+            "TV Series" to "http://172.16.50.12/DHAKA-FLIX-12/TV-WEB-Series/",
+            "Korean" to "http://172.16.50.14/DHAKA-FLIX-14/KOREAN%20TV%20%26%20WEB%20Series/",
+            "Animation" to "http://172.16.50.14/DHAKA-FLIX-14/Animation%20Movies/"
+        )
+
+        val hollywood2026 = mutableListOf<MediaEntry>()
+        val bollywood2026 = mutableListOf<MediaEntry>()
+        val allMoviesPool = mutableListOf<MediaEntry>()
+        val allSeriesPool = mutableListOf<MediaEntry>()
+
+        for ((label, baseUrl) in sources) {
+            runCatching {
+                val top = browseDirectory(baseUrl, label)
+                addAll(top.videos, label)
+
+                val candidateFolders = top.folders.filter { !it.isNav }.toMutableList()
+                if (candidateFolders.isNotEmpty()) {
+                    // Rotate folder picks daily while prioritizing current/recent years & timestamps
+                    val prioritized = candidateFolders.sortedWith(
+                        compareByDescending<MediaEntry> { it.addedEpochMs }
+                            .thenByDescending { it.year?.toIntOrNull() ?: 0 }
+                    )
+                    val head = prioritized.take(4)
+                    val tail = prioritized.drop(4).shuffled(rng).take(3)
+                    for (sub in (head + tail).distinctBy { it.url }) {
+                        runCatching {
+                            val nested = browseDirectory(sub.url, label)
+                            val entries = (nested.folders.filter { !it.isNav } + nested.videos)
+                                .map { it.copy(categoryName = label) }
+                            addAll(entries, label)
+                            if (label == "TV Series" || label == "Korean") {
+                                allSeriesPool.addAll(entries)
+                            } else {
+                                allMoviesPool.addAll(entries)
+                            }
+                            for (item in entries) {
+                                val yr = item.year?.toIntOrNull()
+                                if (label.startsWith("English") && yr == 2026) {
+                                    hollywood2026.add(item)
+                                }
+                                if ((label == "Hindi" || label == "South Dubbed") && yr == 2026) {
+                                    bollywood2026.add(item)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dynamic Featured Movie from server entries (rotates daily across current/recent titles)
+        val featuredPool = (hollywood2026 + bollywood2026 + allMoviesPool.filter { (it.year?.toIntOrNull() ?: 0) >= 2025 })
+            .distinctBy { it.url }
+        val featured = if (featuredPool.isNotEmpty()) {
+            featuredPool[(daySeed % featuredPool.size).toInt()]
+        } else {
+            collected.firstOrNull()
+        }
+
+        // Actual Recently Added ordered by server timestamp first, then release year
+        val recentlyAdded = collected
+            .sortedWith(
+                compareByDescending<MediaEntry> { it.addedEpochMs }
+                    .thenByDescending { it.year?.toIntOrNull() ?: 0 }
+            )
+            .take(18)
+
+        // Global / 2026 Trending rankings blended with live catalog matches
+        val globalTrendingTitles = listOf(
+            "spider man brand new day",
+            "the odyssey",
+            "toy story 5",
+            "michael",
+            "super mario galaxy",
+            "devil wears prada 2",
+            "project hail mary",
+            "hunger games sunrise",
+            "minions monsters",
+            "dune part three",
+            "avengers doomsday",
+            "jurassic",
+            "avatar"
+        )
+        val matchedGlobal = globalTrendingTitles.mapNotNull { key ->
+            collected.firstOrNull { entry ->
+                entry.searchTitle.lowercase().contains(key) || entry.title.lowercase().contains(key)
+            }
+        }.distinctBy { it.url }
+
+        val top10Trending = (matchedGlobal + recentlyAdded.filterNot { r -> matchedGlobal.any { it.url == r.url } })
+            .distinctBy { it.url }
+            .take(10)
+
+        val hollywoodShelf = (if (hollywood2026.isNotEmpty()) hollywood2026 else allMoviesPool.filter { it.categoryName?.startsWith("English") == true })
+            .distinctBy { it.url }
+            .shuffled(rng)
+            .take(16)
+
+        val bollywoodShelf = (if (bollywood2026.isNotEmpty()) bollywood2026 else allMoviesPool.filter { it.categoryName == "Hindi" || it.categoryName == "South Dubbed" })
+            .distinctBy { it.url }
+            .shuffled(rng)
+            .take(16)
+
+        val usedInGenres = HashSet<String>()
+        fun pickUniqueGenre(keywords: List<String>, pool: List<MediaEntry>): List<MediaEntry> {
+            val hits = pool.filterNot { usedInGenres.contains(it.url) }.filter { item ->
+                val hay = "${item.title} ${item.rawName}".lowercase()
+                keywords.any { kw -> hay.contains(kw) }
+            }.shuffled(rng)
+
+            val extras = pool
+                .filterNot { usedInGenres.contains(it.url) }
+                .filterNot { h -> hits.any { it.url == h.url } }
+                .shuffled(rng)
+
+            val chosen = (hits + extras).take(12)
+            for (c in chosen) usedInGenres.add(c.url)
+            return chosen
+        }
+
+        val actionItems = pickUniqueGenre(
+            listOf("action", "war", "mission", "john wick", "fast", "avengers", "fight", "raid", "commando", "kgf", "salaar", "jawan", "pathaan", "apex", "thrash"),
+            allMoviesPool
+        )
+        val horrorItems = pickUniqueGenre(
+            listOf("horror", "conjuring", "evil", "ghost", "demon", "haunted", "nun", "scream", "alien", "zombie", "stree", "bhool", "werwulf", "dracula"),
+            allMoviesPool
+        )
+        val comedyItems = pickUniqueGenre(
+            listOf("comedy", "funny", "laugh", "hangover", "deadpool", "hera pheri", "golmaal", "housefull", "office romance", "minions", "toy story"),
+            allMoviesPool
+        )
+        val thrillerItems = pickUniqueGenre(
+            listOf("thriller", "crime", "mystery", "dark", "batman", "joker", "sherlock", "vikram", "drishyam", "animal", "peaky blinders"),
+            allMoviesPool
+        )
+
+        // Franchise collections in ordered release/chronological sequence
+        val franchiseSpecs: List<Triple<String, String, List<String>>> = listOf(
+            Triple(
+                "franchise_marvel_movies",
+                "Marvel Movies in Order",
+                listOf(
+                    "iron man", "incredible hulk", "iron man 2", "thor", "captain america the first avenger",
+                    "avengers", "iron man 3", "thor the dark world", "captain america the winter soldier",
+                    "guardians of the galaxy", "avengers age of ultron", "ant man", "captain america civil war",
+                    "doctor strange", "guardians of the galaxy vol 2", "spider man homecoming", "thor ragnarok",
+                    "black panther", "avengers infinity war", "ant man and the wasp", "captain marvel",
+                    "avengers endgame", "spider man far from home", "black widow", "shang chi", "eternals",
+                    "spider man no way home", "doctor strange in the multiverse", "thor love and thunder",
+                    "guardians of the galaxy vol 3", "the marvels", "deadpool wolverine",
+                    "captain america brave new world", "thunderbolts", "fantastic four first steps",
+                    "spider man brand new day", "avengers doomsday"
+                )
+            ),
+            Triple(
+                "franchise_marvel_series",
+                "Marvel Series in Order",
+                listOf(
+                    "wandavision", "falcon and the winter soldier", "loki", "what if", "hawkeye",
+                    "moon knight", "ms marvel", "she hulk", "secret invasion", "echo",
+                    "agatha all along", "friendly neighborhood spider man", "daredevil born again"
+                )
+            ),
+            Triple(
+                "franchise_dc_movies",
+                "DC Movies in Order",
+                listOf(
+                    "man of steel", "batman v superman", "suicide squad", "wonder woman",
+                    "justice league", "aquaman", "shazam", "birds of prey", "wonder woman 1984",
+                    "the suicide squad", "black adam", "shazam fury of the gods", "the flash",
+                    "blue beetle", "aquaman and the lost kingdom", "superman", "clayface"
+                )
+            ),
+            Triple(
+                "franchise_harry_potter",
+                "Harry Potter in Order",
+                listOf(
+                    "philosopher s stone", "sorcerer s stone", "chamber of secrets", "prisoner of azkaban",
+                    "goblet of fire", "order of the phoenix", "half blood prince",
+                    "deathly hallows part 1", "deathly hallows part 2"
+                )
+            ),
+            Triple(
+                "franchise_mi",
+                "Mission: Impossible in Order",
+                listOf(
+                    "mission impossible", "mission impossible ii", "mission impossible iii",
+                    "ghost protocol", "rogue nation", "fallout", "dead reckoning", "final reckoning"
+                )
+            ),
+            Triple(
+                "franchise_john_wick",
+                "John Wick in Order",
+                listOf("john wick", "john wick chapter 2", "john wick chapter 3 parabellum", "john wick chapter 4")
+            )
+        )
+
+        val franchiseShelves = franchiseSpecs.mapNotNull { (id, title, orderedKeys) ->
+            val orderedMatches = mutableListOf<MediaEntry>()
+            val matchedUrls = HashSet<String>()
+            for (k in orderedKeys) {
+                val normKey = k.replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\s+"), " ").trim()
+                val hit = collected.firstOrNull { entry ->
+                    if (matchedUrls.contains(entry.url)) return@firstOrNull false
+                    val normTitle = entry.title.lowercase().replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\s+"), " ")
+                    normTitle.contains(normKey)
+                }
+                if (hit != null) {
+                    orderedMatches.add(hit)
+                    matchedUrls.add(hit.url)
+                }
+            }
+            if (orderedMatches.isNotEmpty()) CuratedShelf(id = id, title = title, items = orderedMatches) else null
+        }
+
+        val shelves = buildList {
+            if (top10Trending.isNotEmpty()) add(CuratedShelf("trending", "Top 10 Trending Worldwide", isTopTen = true, items = top10Trending))
+            if (recentlyAdded.isNotEmpty()) add(CuratedShelf("recent", "Recently Added", items = recentlyAdded))
+            if (hollywoodShelf.isNotEmpty()) add(CuratedShelf("hollywood_2026", "Hollywood Spotlight (2026)", items = hollywoodShelf))
+            if (bollywoodShelf.isNotEmpty()) add(CuratedShelf("bollywood_2026", "Bollywood Spotlight (2026)", items = bollywoodShelf))
+            if (actionItems.isNotEmpty()) add(CuratedShelf("action", "Action & Adrenaline", items = actionItems))
+            if (horrorItems.isNotEmpty()) add(CuratedShelf("horror", "Horror & Supernatural", items = horrorItems))
+            if (comedyItems.isNotEmpty()) add(CuratedShelf("comedy", "Comedy Picks", items = comedyItems))
+            if (thrillerItems.isNotEmpty()) add(CuratedShelf("thriller", "Crime & Thriller", items = thrillerItems))
+            addAll(franchiseShelves)
+        }
+
+        featured to shelves
     }
 }
