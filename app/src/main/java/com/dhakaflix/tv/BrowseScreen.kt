@@ -132,14 +132,16 @@ fun BrowseScreen(
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
-    var sidebarOpen by remember { mutableStateOf(isTelevision) }
+    var sidebarOpen by remember { mutableStateOf(false) }
     var activeTabId by remember { mutableStateOf("home") }
     var urlStack by remember { mutableStateOf(listOf(repo.categories.first().url)) }
-    val currentUrl = urlStack.last()
 
-    var viewMode by remember { mutableStateOf("home_curated") }
+    var viewMode by remember { mutableStateOf("home_curated") } // home_curated | browse | watchlist | search | collection_detail
     var featuredEntry by remember { mutableStateOf<MediaEntry?>(null) }
     var curatedShelves by remember { mutableStateOf<List<CuratedShelf>>(emptyList()) }
+    var franchiseCollections by remember { mutableStateOf<List<FranchiseCollectionItem>>(emptyList()) }
+    var selectedCollection by remember { mutableStateOf<FranchiseCollectionItem?>(null) }
+
     var dirData by remember { mutableStateOf<DirectoryResult?>(null) }
     var searchResults by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
@@ -205,20 +207,21 @@ fun BrowseScreen(
         isLoading = true
         scope.launch {
             runCatching { loadMojaDynamicHome(repo) }
-                .onSuccess { (hero, shelves) ->
+                .onSuccess { (hero, shelves, cols) ->
                     featuredEntry = hero
                     curatedShelves = shelves
+                    franchiseCollections = cols
                     isLoading = false
                 }
                 .onFailure { err ->
-                    errorMsg = err.message ?: "Could not load dynamic home shelves"
+                    errorMsg = err.message ?: "Could not load MojaFlix home"
                     isLoading = false
                 }
         }
     }
 
     fun loadCategoryTab(tab: CategoryTab, pushStack: Boolean = false) {
-        if (!isTelevision) sidebarOpen = false
+        sidebarOpen = false
         if (tab.id == "home") {
             loadCuratedHome()
             return
@@ -258,6 +261,11 @@ fun BrowseScreen(
 
     fun stepBack() {
         when {
+            sidebarOpen -> sidebarOpen = false
+            viewMode == "collection_detail" -> {
+                selectedCollection = null
+                viewMode = "home_curated"
+            }
             viewMode == "watchlist" || viewMode == "search" -> {
                 searchQuery = ""
                 if (activeTabId == "home") loadCuratedHome() else viewMode = "browse"
@@ -283,11 +291,11 @@ fun BrowseScreen(
         loadCuratedHome()
     }
 
-    BackHandler(enabled = viewMode != "home_curated" || urlStack.size > 1) {
+    BackHandler(enabled = sidebarOpen || viewMode != "home_curated" || urlStack.size > 1) {
         stepBack()
     }
 
-    val horizontalPad = if (isTelevision) 28.dp else 14.dp
+    val horizontalPad = if (isTelevision) 32.dp else 14.dp
     val verticalPad = if (isTelevision) 18.dp else 12.dp
     val minCardWidth = if (isTelevision) 152.dp else 130.dp
 
@@ -296,8 +304,27 @@ fun BrowseScreen(
             .fillMaxSize()
             .background(Color(0xFF0E0E12))
             .statusBarsPadding()
+            .onKeyEvent { event ->
+                if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                    when (event.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (!sidebarOpen) {
+                                sidebarOpen = true
+                                true
+                            } else false
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (sidebarOpen) {
+                                sidebarOpen = false
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
+                } else false
+            }
     ) {
-        // Collapsible Left Sidebar with all 17 Libraries + My List
+        // Edge-triggered Left Sidebar (Left opens, Right hides)
         AnimatedVisibility(
             visible = sidebarOpen,
             enter = expandHorizontally(),
@@ -329,7 +356,7 @@ fun BrowseScreen(
                         Text(
                             text = "MojaFlix",
                             color = Color.White,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Black,
                             letterSpacing = 1.sp
                         )
@@ -344,7 +371,7 @@ fun BrowseScreen(
                         isSelected = viewMode == "watchlist",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            if (!isTelevision) sidebarOpen = false
+                            sidebarOpen = false
                             refreshLists()
                             viewMode = "watchlist"
                         }
@@ -366,7 +393,6 @@ fun BrowseScreen(
             }
         }
 
-        // Main Content Area
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -379,11 +405,6 @@ fun BrowseScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CinemaActionButton(
-                        text = if (sidebarOpen) "Hide Menu" else "Libraries",
-                        icon = Icons.Rounded.Menu,
-                        onClick = { sidebarOpen = !sidebarOpen }
-                    )
                     if (viewMode != "home_curated") {
                         CinemaActionButton(
                             text = "Back",
@@ -391,14 +412,19 @@ fun BrowseScreen(
                             onClick = { stepBack() }
                         )
                     }
-                    if (!sidebarOpen) {
+                    Text(
+                        text = "MojaFlix",
+                        color = Color.White,
+                        fontSize = if (isTelevision) 22.sp else 19.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier.clickable { loadCuratedHome() }
+                    )
+                    if (isTelevision) {
                         Text(
-                            text = "MojaFlix",
-                            color = Color.White,
-                            fontSize = if (isTelevision) 21.sp else 18.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 1.5.sp,
-                            modifier = Modifier.clickable { loadCuratedHome() }
+                            text = "◄ Menu  •  ► Close",
+                            color = Color(0xFF71717A),
+                            fontSize = 11.sp
                         )
                     }
                 }
@@ -442,7 +468,7 @@ fun BrowseScreen(
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             CircularProgressIndicator(color = Color(0xFFE50914))
-                            Text("Updating daily shelves & franchises...", color = Color(0xFFA1A1AA), fontSize = 13.sp)
+                            Text("Loading MojaFlix...", color = Color(0xFFA1A1AA), fontSize = 13.sp)
                         }
                     }
                 }
@@ -467,11 +493,30 @@ fun BrowseScreen(
                     }
                 }
 
+                viewMode == "collection_detail" -> {
+                    val col = selectedCollection
+                    if (col != null) {
+                        Text(col.title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(12.dp))
+                        MediaGrid(
+                            items = col.items,
+                            watchlist = watchlist,
+                            minCardWidth = minCardWidth,
+                            repo = repo,
+                            onSelect = { openMediaEntry(it) },
+                            onToggleFav = {
+                                repo.toggleWatchlist(it)
+                                refreshLists()
+                            }
+                        )
+                    }
+                }
+
                 viewMode == "home_curated" -> {
                     val featured = featuredEntry ?: curatedShelves.firstOrNull()?.items?.firstOrNull()
                     LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(22.dp),
-                        contentPadding = PaddingValues(bottom = 36.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        contentPadding = PaddingValues(bottom = 32.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         if (featured != null) {
@@ -492,18 +537,38 @@ fun BrowseScreen(
 
                         if (history.isNotEmpty()) {
                             item {
-                                ShelfRowSection(
-                                    title = "Continue Watching",
-                                    items = history,
-                                    watchlist = watchlist,
-                                    cardWidth = minCardWidth,
-                                    repo = repo,
-                                    onSelect = { openMediaEntry(it) },
-                                    onToggleFav = {
-                                        repo.toggleWatchlist(it)
-                                        refreshLists()
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Continue Watching", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                        CinemaActionButton(
+                                            text = "Clear History",
+                                            icon = Icons.Rounded.DeleteOutline,
+                                            onClick = {
+                                                repo.clearHistory()
+                                                refreshLists()
+                                            }
+                                        )
                                     }
-                                )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        items(history, key = { it.url }) { item ->
+                                            PosterCard(
+                                                entry = item,
+                                                repo = repo,
+                                                isFav = watchlist.any { it.url == item.url },
+                                                modifier = Modifier.width(minCardWidth),
+                                                onClick = { openMediaEntry(item) },
+                                                onToggleFav = {
+                                                    repo.toggleWatchlist(item)
+                                                    refreshLists()
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -522,6 +587,28 @@ fun BrowseScreen(
                                 }
                             )
                         }
+
+                        // Single Collections section at the bottom of Home
+                        if (franchiseCollections.isNotEmpty()) {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Collections", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        items(franchiseCollections, key = { it.id }) { col ->
+                                            CollectionHubCard(
+                                                collection = col,
+                                                repo = repo,
+                                                modifier = Modifier.width(minCardWidth),
+                                                onClick = {
+                                                    selectedCollection = col
+                                                    viewMode = "collection_detail"
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -530,7 +617,7 @@ fun BrowseScreen(
                     Spacer(Modifier.height(10.dp))
                     if (watchlist.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("Tap ♡ on any poster card to build your MOJAFLIXTIME Watchlist.", color = Color.Gray)
+                            Text("Tap ♡ on any poster card to build your MojaFlix Watchlist.", color = Color.Gray)
                         }
                     } else {
                         MediaGrid(
@@ -609,6 +696,83 @@ fun BrowseScreen(
 }
 
 @Composable
+private fun CollectionHubCard(
+    collection: FranchiseCollectionItem,
+    repo: DhakaFlixRepository,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val lead = collection.items.firstOrNull()
+    var poster by remember(collection.id) { mutableStateOf(lead?.posterUrl) }
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(targetValue = if (isFocused) 1.06f else 1f, label = "colZoom")
+
+    LaunchedEffect(collection.id) {
+        if (poster == null && lead != null) {
+            poster = repo.fetchPosterUrl(lead.searchTitle, lead.year)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .aspectRatio(0.72f)
+            .scale(scale)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clip(RoundedCornerShape(12.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF281216), Color(0xFF14141A))))
+            .border(
+                width = if (isFocused) 3.dp else 1.dp,
+                color = if (isFocused) Color(0xFFE50914) else Color(0x22FFFFFF),
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(onClick = onClick)
+    ) {
+        if (!poster.isNullOrEmpty()) {
+            AsyncImage(
+                model = poster,
+                contentDescription = collection.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(Color(0x33000000), Color(0xBB0D0D12), Color(0xF809090C))))
+        )
+        Text(
+            text = "${collection.items.size} titles",
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(Color(0xFFE50914))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+        Column(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)) {
+            Text(
+                text = collection.title,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "COLLECTION",
+                color = Color(0xFFFF6B72),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp
+            )
+        }
+    }
+}
+
+@Composable
 private fun HeroSpotlightCard(
     entry: MediaEntry,
     repo: DhakaFlixRepository,
@@ -625,7 +789,7 @@ private fun HeroSpotlightCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isTelevision) 235.dp else 185.dp)
+            .height(if (isTelevision) 230.dp else 180.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(Brush.horizontalGradient(listOf(Color(0xFF1D1014), Color(0xFF14141B))))
             .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
