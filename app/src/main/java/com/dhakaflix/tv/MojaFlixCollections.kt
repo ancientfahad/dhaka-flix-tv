@@ -2,13 +2,7 @@ package com.dhakaflix.tv
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
-import org.jsoup.Jsoup
 import java.time.LocalDate
-import java.util.Random
-import java.util.concurrent.TimeUnit
 
 data class FranchiseCollectionItem(
     val id: String,
@@ -16,89 +10,11 @@ data class FranchiseCollectionItem(
     val items: List<MediaEntry>
 )
 
-private const val IMDB_TRENDING_LIST_URL = "https://www.imdb.com/list/ls528440169/"
-
-private val imdbHttpClient: OkHttpClient by lazy {
-    OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
-}
-
-private var cachedImdbListDay: Long = -1L
-private var cachedImdbTitles: List<String> = emptyList()
-
 private fun normTitle(s: String): String =
     s.lowercase()
         .replace(Regex("[^a-z0-9 ]"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
-
-private fun fetchImdbListTitles(listUrl: String = IMDB_TRENDING_LIST_URL): List<String> {
-    val today = LocalDate.now().toEpochDay()
-    if (cachedImdbListDay == today && cachedImdbTitles.isNotEmpty()) {
-        return cachedImdbTitles
-    }
-
-    val extracted = runCatching {
-        val req = Request.Builder()
-            .url(listUrl)
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            )
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .build()
-
-        val html = imdbHttpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@runCatching emptyList<String>()
-            resp.body?.string().orEmpty()
-        }
-        if (html.isBlank()) return@runCatching emptyList<String>()
-
-        val doc = Jsoup.parse(html)
-        val titles = mutableListOf<String>()
-
-        // 1. Parse structured JSON-LD list items
-        for (script in doc.select("script[type=application/ld+json]")) {
-            val rawJson = script.data().trim()
-            if (!rawJson.contains("itemListElement")) continue
-            runCatching {
-                val root = JSONObject(rawJson)
-                val listArr = root.optJSONObject("about")?.optJSONArray("itemListElement")
-                    ?: root.optJSONArray("itemListElement")
-                if (listArr != null) {
-                    for (i in 0 until listArr.length()) {
-                        val itemObj = listArr.optJSONObject(i)?.optJSONObject("item") ?: continue
-                        val name = itemObj.optString("name").trim()
-                        if (name.isNotEmpty()) titles.add(name)
-                    }
-                }
-            }
-            if (titles.isNotEmpty()) break
-        }
-
-        // 2. Fallback to visible IMDb title headings
-        if (titles.isEmpty()) {
-            for (el in doc.select("h3.ipc-title__text")) {
-                val cleaned = el.text().replace(Regex("^\\d+\\.\\s*"), "").trim()
-                if (cleaned.isNotEmpty() && !cleaned.equals("More to explore", ignoreCase = true)) {
-                    titles.add(cleaned)
-                }
-            }
-        }
-
-        titles.distinct()
-    }.getOrDefault(emptyList())
-
-    if (extracted.isNotEmpty()) {
-        cachedImdbListDay = today
-        cachedImdbTitles = extracted
-    }
-    return extracted
-}
 
 fun buildFranchiseCollectionCards(catalog: List<MediaEntry>): List<FranchiseCollectionItem> {
     val specs: List<Triple<String, String, List<String>>> = listOf(
@@ -145,12 +61,10 @@ suspend fun loadMojaDynamicHome(
 ): Triple<MediaEntry?, List<CuratedShelf>, List<FranchiseCollectionItem>> =
     withContext(Dispatchers.IO) {
         val daySeed = LocalDate.now().toEpochDay()
-        val rng = Random(daySeed)
-
         val collected = mutableListOf<MediaEntry>()
         val seenUrls = HashSet<String>()
 
-        fun addAll(entries: List<MediaEntry>, tag: String) {
+        fun addToCatalog(entries: List<MediaEntry>, tag: String) {
             for (e in entries) {
                 if (e.isNav) continue
                 if (seenUrls.add(e.url)) {
@@ -159,135 +73,66 @@ suspend fun loadMojaDynamicHome(
             }
         }
 
-        val sources = listOf(
-            "English" to "http://172.16.50.7/DHAKA-FLIX-7/English%20Movies/",
-            "English 1080p" to "http://172.16.50.14/DHAKA-FLIX-14/English%20Movies%20%281080p%29/",
-            "Hindi" to "http://172.16.50.14/DHAKA-FLIX-14/Hindi%20Movies/",
-            "South Dubbed" to "http://172.16.50.14/DHAKA-FLIX-14/SOUTH%20INDIAN%20MOVIES/Hindi%20Dubbed/",
-            "TV Series" to "http://172.16.50.12/DHAKA-FLIX-12/TV-WEB-Series/"
-        )
+        val imdbTop20 = mutableListOf<MediaEntry>()
+        runCatching {
+            val top = repo.browseDirectory("http://172.16.50.14/DHAKA-FLIX-14/IMDb%20Top-250%20Movies/", "IMDb Top 250")
+            val entries = (top.folders.filter { !it.isNav } + top.videos).take(20)
+            imdbTop20.addAll(entries)
+            addToCatalog(entries, "IMDb Top 250")
+        }
 
-        val movies2026 = mutableListOf<MediaEntry>()
-        val hollywood2026 = mutableListOf<MediaEntry>()
-        val bollywood2026 = mutableListOf<MediaEntry>()
-        val allMoviesPool = mutableListOf<MediaEntry>()
-
-        for ((label, baseUrl) in sources) {
+        suspend fun fetchRecentFrom(url: String, label: String, maxSubfolders: Int = 3): List<MediaEntry> {
+            val out = mutableListOf<MediaEntry>()
             runCatching {
-                val top = repo.browseDirectory(baseUrl, label)
-                addAll(top.videos, label)
-
-                val folders = top.folders.filter { !it.isNav }
-                val prioritized = folders.sortedWith(
-                    compareByDescending<MediaEntry> { it.year?.toIntOrNull() ?: 0 }
-                        .thenBy { it.rawName.lowercase() }
-                )
-                val picks = (prioritized.take(6) + prioritized.drop(6).shuffled(rng).take(4)).distinctBy { it.url }
-
-                for (sub in picks) {
+                val top = repo.browseDirectory(url, label)
+                out.addAll(top.videos.map { it.copy(categoryName = label) })
+                val yearFolders = top.folders
+                    .filter { !it.isNav }
+                    .sortedWith(
+                        compareByDescending<MediaEntry> { it.year?.toIntOrNull() ?: 0 }
+                            .thenByDescending { it.rawName.lowercase() }
+                    )
+                    .take(maxSubfolders)
+                for (sub in yearFolders) {
                     runCatching {
                         val nested = repo.browseDirectory(sub.url, label)
-                        val entries = (nested.folders.filter { !it.isNav } + nested.videos)
+                        val items = (nested.folders.filter { !it.isNav } + nested.videos)
                             .map { it.copy(categoryName = label) }
-                        addAll(entries, label)
-                        if (label != "TV Series") allMoviesPool.addAll(entries)
-
-                        for (item in entries) {
-                            val yr = item.year?.toIntOrNull()
-                            if (yr == 2026) {
-                                movies2026.add(item)
-                                if (label.startsWith("English")) hollywood2026.add(item)
-                                if (label == "Hindi" || label == "South Dubbed") bollywood2026.add(item)
-                            }
-                        }
+                        out.addAll(items)
                     }
                 }
             }
+            val distinct = out.distinctBy { it.url }
+            addToCatalog(distinct, label)
+            return distinct
+                .sortedByDescending { it.year?.toIntOrNull() ?: 0 }
+                .take(18)
         }
 
-        // Live IMDb list extraction (https://www.imdb.com/list/ls528440169/) with safe fallback
-        val imdbTitles = fetchImdbListTitles()
-        val fallback2026Order = listOf(
-            "spider man brand new day",
-            "the odyssey",
-            "toy story 5",
-            "michael",
-            "super mario galaxy",
-            "devil wears prada 2",
-            "project hail mary",
-            "pegasus 3",
-            "hunger games sunrise",
-            "minions monsters",
-            "obsession",
-            "resident evil",
-            "backrooms",
-            "hoppers"
-        )
-        val trendingKeys = if (imdbTitles.isNotEmpty()) {
-            imdbTitles.map { normTitle(it) }.filter { it.length >= 2 }
+        val recentHollywood = (
+            fetchRecentFrom("http://172.16.50.14/DHAKA-FLIX-14/English%20Movies%20%281080p%29/", "Hollywood", 2) +
+            fetchRecentFrom("http://172.16.50.7/DHAKA-FLIX-7/English%20Movies/", "Hollywood", 2)
+        ).distinctBy { it.url }.take(18)
+
+        val recentBollywood = (
+            fetchRecentFrom("http://172.16.50.14/DHAKA-FLIX-14/Hindi%20Movies/", "Bollywood", 2) +
+            fetchRecentFrom("http://172.16.50.14/DHAKA-FLIX-14/SOUTH%20INDIAN%20MOVIES/Hindi%20Dubbed/", "Bollywood", 1)
+        ).distinctBy { it.url }.take(18)
+
+        val recentTvSeries = fetchRecentFrom("http://172.16.50.12/DHAKA-FLIX-12/TV-WEB-Series/", "TV Series", 3)
+
+        val featuredPool = (recentHollywood + recentBollywood + imdbTop20).distinctBy { it.url }
+        val featured = if (featuredPool.isNotEmpty()) {
+            featuredPool[(daySeed % featuredPool.size).toInt()]
         } else {
-            fallback2026Order
-        }
-
-        val strictly2026Catalog = collected.filter { it.year == "2026" }.distinctBy { it.url }
-        val rankedFromImdb = trendingKeys.mapNotNull { key ->
-            strictly2026Catalog.firstOrNull {
-                normTitle(it.title).contains(key) || normTitle(it.searchTitle).contains(key)
-            } ?: collected.firstOrNull {
-                normTitle(it.title).contains(key) || normTitle(it.searchTitle).contains(key)
-            }
-        }.distinctBy { it.url }
-
-        val recentFallback = collected
-            .filterNot { it.isNav }
-            .sortedByDescending { it.year?.toIntOrNull() ?: 0 }
-
-        val top10Trending2026 = (rankedFromImdb + strictly2026Catalog + recentFallback)
-            .distinctBy { it.url }
-            .take(10)
-
-        val featuredPool = (movies2026 + allMoviesPool.filter { (it.year?.toIntOrNull() ?: 0) >= 2025 }).distinctBy { it.url }
-        val featured = if (featuredPool.isNotEmpty()) featuredPool[(daySeed % featuredPool.size).toInt()] else collected.firstOrNull()
-
-        val recentlyAdded = collected
-            .sortedByDescending { it.year?.toIntOrNull() ?: 0 }
-            .take(16)
-
-        val hollywoodShelf = (if (hollywood2026.isNotEmpty()) hollywood2026 else allMoviesPool.filter { it.categoryName?.startsWith("English") == true })
-            .distinctBy { it.url }.shuffled(rng).take(14)
-
-        val bollywoodShelf = (if (bollywood2026.isNotEmpty()) bollywood2026 else allMoviesPool.filter { it.categoryName == "Hindi" || it.categoryName == "South Dubbed" })
-            .distinctBy { it.url }.shuffled(rng).take(14)
-
-        val usedUrls = HashSet<String>()
-        fun pickDistinctGenre(keywords: List<String>, pool: List<MediaEntry>): List<MediaEntry> {
-            val hits = pool.filterNot { usedUrls.contains(it.url) }.filter { item ->
-                val hay = normTitle("${item.title} ${item.rawName}")
-                keywords.any { kw -> hay.contains(kw) }
-            }.shuffled(rng)
-            val fill = pool.filterNot { usedUrls.contains(it.url) }
-                .filterNot { h -> hits.any { it.url == h.url } }
-                .shuffled(rng)
-            val chosen = (hits + fill).take(12)
-            for (c in chosen) usedUrls.add(c.url)
-            return chosen
+            collected.firstOrNull()
         }
 
         val shelves = buildList {
-            if (top10Trending2026.isNotEmpty()) add(CuratedShelf("trending_2026", "Top 10 Trending (2026)", isTopTen = true, items = top10Trending2026))
-            if (recentlyAdded.isNotEmpty()) add(CuratedShelf("recent", "Recently Added", items = recentlyAdded))
-            if (hollywoodShelf.isNotEmpty()) add(CuratedShelf("hollywood_2026", "Hollywood Spotlight", items = hollywoodShelf))
-            if (bollywoodShelf.isNotEmpty()) add(CuratedShelf("bollywood_2026", "Bollywood Spotlight", items = bollywoodShelf))
-
-            val action = pickDistinctGenre(listOf("action", "war", "mission", "john wick", "fast", "avengers", "fight", "raid", "commando", "kgf", "salaar", "jawan", "pathaan"), allMoviesPool)
-            val horror = pickDistinctGenre(listOf("horror", "conjuring", "evil", "ghost", "demon", "haunted", "nun", "scream", "alien", "zombie", "stree", "bhool", "dracula", "obsession"), allMoviesPool)
-            val comedy = pickDistinctGenre(listOf("comedy", "funny", "laugh", "hangover", "deadpool", "hera pheri", "golmaal", "housefull", "minions", "toy story", "prada"), allMoviesPool)
-            val thriller = pickDistinctGenre(listOf("thriller", "crime", "mystery", "dark", "batman", "joker", "sherlock", "vikram", "drishyam", "animal"), allMoviesPool)
-
-            if (action.isNotEmpty()) add(CuratedShelf("action", "Action & Adrenaline", items = action))
-            if (horror.isNotEmpty()) add(CuratedShelf("horror", "Horror & Supernatural", items = horror))
-            if (comedy.isNotEmpty()) add(CuratedShelf("comedy", "Comedy Picks", items = comedy))
-            if (thriller.isNotEmpty()) add(CuratedShelf("thriller", "Crime & Thriller", items = thriller))
+            if (imdbTop20.isNotEmpty()) add(CuratedShelf("imdb_top_20", "Top 20 IMDb Movies", isTopTen = true, items = imdbTop20))
+            if (recentHollywood.isNotEmpty()) add(CuratedShelf("recent_hollywood", "Recently Added Hollywood Movies", items = recentHollywood))
+            if (recentBollywood.isNotEmpty()) add(CuratedShelf("recent_bollywood", "Recently Added Bollywood Movies", items = recentBollywood))
+            if (recentTvSeries.isNotEmpty()) add(CuratedShelf("recent_tv", "Recently Added TV Series", items = recentTvSeries))
         }
 
         val collections = buildFranchiseCollectionCards(collected)

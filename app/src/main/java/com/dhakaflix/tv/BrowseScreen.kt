@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -451,16 +453,29 @@ fun BrowseScreen(
                             onClick = { stepBack() }
                         )
                     }
-                    Text(
-                        text = "MojaFlix",
-                        color = Color.White,
-                        fontSize = if (isTelevision) 22.sp else 19.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 1.sp,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
                             .then(if (viewMode == "home_curated") Modifier.focusRequester(contentStartFocus) else Modifier)
-                            .clickable { loadCuratedHome() }
-                    )
+                            .clickable { sidebarOpen = !sidebarOpen }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Menu,
+                            contentDescription = "Open Menu",
+                            tint = Color(0xFFE50914),
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "MojaFlix",
+                            color = Color.White,
+                            fontSize = if (isTelevision) 22.sp else 19.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.sp
+                        )
+                    }
                 }
 
                 OutlinedTextField(
@@ -592,18 +607,40 @@ fun BrowseScreen(
                                     }
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                                         itemsIndexed(history, key = { idx, it -> "hist_${idx}_${it.url}" }) { idx, item ->
-                                            PosterCard(
-                                                entry = item,
-                                                repo = repo,
-                                                isFav = watchlist.any { it.url == item.url },
-                                                modifier = Modifier.width(minCardWidth),
-                                                onFocused = { activeColumnIndex = idx + 1 },
-                                                onClick = { openMediaEntry(item) },
-                                                onToggleFav = {
-                                                    repo.toggleWatchlist(item)
-                                                    refreshLists()
+                                            Box(modifier = Modifier.width(minCardWidth)) {
+                                                PosterCard(
+                                                    entry = item,
+                                                    repo = repo,
+                                                    isFav = watchlist.any { it.url == item.url },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    onFocused = { activeColumnIndex = idx + 1 },
+                                                    onClick = { openMediaEntry(item) },
+                                                    onToggleFav = {
+                                                        repo.toggleWatchlist(item)
+                                                        refreshLists()
+                                                    }
+                                                )
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(6.dp)
+                                                        .size(26.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xCC000000))
+                                                        .clickable {
+                                                            repo.removeFromHistory(item.url)
+                                                            refreshLists()
+                                                        }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "Remove from history",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
                                                 }
-                                            )
+                                            }
                                         }
                                     }
                                 }
@@ -1009,8 +1046,16 @@ fun PosterCard(
             )
     ) {
         if (!poster.isNullOrEmpty()) {
+            val ctx = LocalContext.current
+            val imgReq = remember(poster) {
+                ImageRequest.Builder(ctx)
+                    .data(poster)
+                    .size(260, 380)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = poster,
+                model = imgReq,
                 contentDescription = entry.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

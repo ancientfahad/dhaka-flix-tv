@@ -858,4 +858,28 @@ class DhakaFlixRepository(context: Context) {
 
         featured to shelves
     }
+
+    fun removeFromHistory(url: String) {
+        val updated = getHistory().filterNot { it.url == url }
+        val arr = org.json.JSONArray()
+        for (item in updated) {
+            arr.put(
+                org.json.JSONObject().apply {
+                    put("url", item.url)
+                    put("rawName", item.rawName)
+                    put("title", item.title)
+                    put("searchTitle", item.searchTitle)
+                    put("isVideo", item.isVideo)
+                    put("year", item.year ?: org.json.JSONObject.NULL)
+                    put("resolution", item.resolution ?: org.json.JSONObject.NULL)
+                    put("dualAudio", item.dualAudio)
+                    put("posterUrl", item.posterUrl ?: org.json.JSONObject.NULL)
+                    put("categoryName", item.categoryName ?: org.json.JSONObject.NULL)
+                    put("resumePositionMs", item.resumePositionMs)
+                    put("durationMs", item.durationMs)
+                }
+            )
+        }
+        prefs.edit().putString("history_json", arr.toString()).apply()
+    }
 }
