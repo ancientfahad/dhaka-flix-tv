@@ -33,7 +33,7 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build Installable Google TV APK
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: gradle assembleRelease --no-daemon --stacktrace -Dorg.gradle.internal.http.connectionTimeout=180000 -Dorg.gradle.internal.http.socketTimeout=180000
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk dhaka-flix-tv.apk

@@ -41,6 +41,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            pickFirsts += setOf("**/*.so")
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -48,7 +51,7 @@ android {
 }
 
 dependencies {
-    implementation("org.videolan.android:libvlc-all:3.6.0")
+    implementation("org.videolan.android:libvlc-all:3.6.5")
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
